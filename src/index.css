@@ -75,6 +75,21 @@ body,
 }
 
 .app-layout {
+  --git-added-base: color-mix(in srgb, #2da44e 86%, var(--accent) 14%);
+  --git-untracked-base: color-mix(in srgb, #2da44e 72%, var(--accent) 28%);
+  --git-modified-base: color-mix(in srgb, #00fff7 84%, var(--accent) 16%);
+  --git-deleted-base: color-mix(in srgb, #d73a49 84%, var(--accent) 16%);
+  --git-renamed-base: color-mix(in srgb, #388bfd 84%, var(--accent) 16%);
+  --git-added: color-mix(in srgb, var(--git-added-base) 80%, var(--foreground) 20%);
+  --git-untracked: color-mix(in srgb, var(--git-untracked-base) 58%, var(--foreground) 42%);
+  --git-modified: color-mix(in srgb, var(--git-modified-base) 78%, var(--foreground) 22%);
+  --git-deleted: color-mix(in srgb, var(--git-deleted-base) 74%, var(--foreground) 26%);
+  --git-renamed: color-mix(in srgb, var(--git-renamed-base) 74%, var(--foreground) 26%);
+  --git-gutter-added: color-mix(in srgb, var(--git-added) 88%, var(--surface) 12%);
+  --git-gutter-untracked: color-mix(in srgb, var(--git-untracked) 88%, var(--surface) 12%);
+  --git-gutter-modified: color-mix(in srgb, var(--git-modified) 88%, var(--surface) 12%);
+  --git-gutter-deleted: color-mix(in srgb, var(--git-deleted) 88%, var(--surface) 12%);
+  --git-gutter-renamed: color-mix(in srgb, var(--git-renamed) 88%, var(--surface) 12%);
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -266,6 +281,7 @@ body,
   background: var(--panel, #252526);
   display: flex;
   flex-direction: column;
+  overflow: hidden;
 
   [role="tree"] {
     overflow-y: hidden;
@@ -274,6 +290,47 @@ body,
       overflow-y: scroll;
     }
   }
+}
+
+.sidebar.sidebar-collapsed {
+  display: none;
+}
+
+.sidebar-activity-bar {
+  display: flex;
+  flex: 0 0 44px;
+  align-items: center;
+  gap: 5px;
+  padding: 0 8px;
+  border-bottom: 1px solid color-mix(in srgb, var(--foreground) 12%, transparent);
+}
+
+.sidebar-activity-button {
+  display: grid;
+  flex: 0 0 32px;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  color: var(--muted);
+  background: transparent;
+  cursor: pointer;
+}
+
+.sidebar-activity-button:hover {
+  color: var(--foreground);
+  background: color-mix(in srgb, var(--foreground) 8%, transparent);
+}
+
+.sidebar-activity-button.active {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
+}
+
+.sidebar-activity-button:focus-visible {
+  outline-offset: -2px;
 }
 
 .sidebar-resizer {
@@ -308,27 +365,26 @@ body,
 }
 
 .sidebar-content {
+  display: flex;
   flex: 1;
-  overflow: auto;
-}
-
-.codex-sidebar {
-  min-width: 340px;
-}
-
-.codex-sidebar .sidebar-content {
+  min-height: 0;
   overflow: hidden;
 }
 
-.titlebar-codex.active,
-.titlebar-explorer.active {
-  color: var(--prPink, #e83e8c);
+.sidebar-view {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
 }
 
-.titlebar-codex:hover,
-.titlebar-explorer:hover {
-  color: var(--prPink, #e83e8c);
+.sidebar-view[hidden],
+.sidebar-resizer[hidden] {
+  display: none;
 }
+
 
 .codex-panel {
   height: 100%;
@@ -517,6 +573,7 @@ body,
   padding: 6px 8px;
   background: transparent;
   border-left: 2px solid color-mix(in srgb, var(--foreground) 28%, transparent);
+
   * {
     font-family: 'JetBrains Mono NFM', Consolas, monospace;
   }
@@ -1281,7 +1338,7 @@ body,
 .tab {
   display: flex;
   flex: 0 0 auto;
-  min-width: 0;
+  min-width: 120px;
   max-width: 220px;
   align-items: center;
   height: 33px;
@@ -1298,10 +1355,101 @@ body,
 }
 
 .tab-name {
+  flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.tab-git-status {
+  flex: 0 0 12px;
+  text-align: center;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.git-status-added {
+  color: var(--git-added);
+}
+
+.git-status-untracked {
+  color: var(--git-untracked);
+}
+
+.git-status-modified {
+  color: var(--git-modified);
+}
+
+.git-status-deleted {
+  color: var(--git-deleted);
+}
+
+.git-status-renamed {
+  color: var(--git-renamed);
+}
+
+.explorer-git-status {
+  flex: 0 0 12px;
+  text-align: center;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.explorer-item-badges {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 3px;
+  margin-left: auto;
+}
+
+.diagnostic-error {
+  color: var(--errorForeground, #f14c4c) !important;
+}
+
+.tab-diagnostic-indicator,
+.diagnostic-error-indicator {
+  flex: 0 0 7px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  margin-left: 10px;
+}
+
+.ace-git-added {
+  border-left: 3px solid var(--git-gutter-added);
+  margin-left: 3px;
+}
+
+.ace-git-untracked {
+  border-left: 3px solid var(--git-gutter-untracked);
+  margin-left: 3px;
+}
+
+.ace-git-modified {
+  border-left: 3px solid var(--git-gutter-modified);
+  margin-left: 3px;
+}
+
+.ace-git-deleted {
+  position: relative;
+}
+
+.ace-git-deleted::after {
+  position: absolute;
+  top: 50%;
+  left: 2px;
+  width: 0;
+  height: 0;
+  border-top: 5px solid transparent;
+  border-bottom: 5px solid transparent;
+  border-left: 6px solid var(--git-gutter-deleted);
+  content: "";
+  transform: translateY(-50%);
 }
 
 .tab-icon {
@@ -2186,7 +2334,10 @@ button {
 *:not(.monaco-editor):not(.monaco-editor *)::after {
   /* border: 0 !important; */
   user-select: none;
+}
 
+.codex-conversation * {
+  user-select: text !important;
 }
 
 .editor-container .monaco-editor {

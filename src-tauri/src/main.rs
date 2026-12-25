@@ -10,6 +10,7 @@ mod config;
 mod executor;
 mod fs;
 mod fs_watcher;
+mod git;
 mod languages;
 mod lsp_manager;
 mod terminal_manager;
@@ -190,6 +191,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             commands::open_dialog,
             commands::read_dir,
+            commands::git_snapshot,
+            commands::git_diff,
             commands::search_files,
             commands::search_in_files,
             commands::path_is_directory,

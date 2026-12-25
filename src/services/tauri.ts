@@ -3,7 +3,7 @@
 
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-import type { AppConfig, FileTreeNode } from '../types';
+import type { AppConfig, FileTreeNode, GitDiff, GitSnapshot } from '../types';
 
 export { listen };
 
@@ -25,6 +25,14 @@ export async function openDialog(opts?: { multiSelect?: boolean; directory?: boo
 
 export async function readDir(path: string): Promise<FileTreeNode> {
   return invoke<FileTreeNode>('read_dir', { path });
+}
+
+export async function getGitSnapshot(workspacePath: string): Promise<GitSnapshot | null> {
+  return invoke<GitSnapshot | null>('git_snapshot', { workspacePath });
+}
+
+export async function getGitDiff(workspacePath: string, filePath: string): Promise<GitDiff> {
+  return invoke<GitDiff>('git_diff', { workspacePath, filePath });
 }
 
 export interface FileSearchResults {

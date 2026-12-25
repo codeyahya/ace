@@ -7,7 +7,7 @@ import jsonWorker from "monaco-editor/esm/vs/language/json/json.worker?worker";
 import cssWorker from "monaco-editor/esm/vs/language/css/css.worker?worker";
 import htmlWorker from "monaco-editor/esm/vs/language/html/html.worker?worker";
 import tsWorker from "monaco-editor/esm/vs/language/typescript/ts.worker?worker";
-import type { AppConfig, OpenFile } from "../types";
+import type { AppConfig, GitDiff, OpenFile } from "../types";
 import vscodeThemesJson from "../themes/vscode-themes.json";
 import oneDarkProJson from "../themes/one-dark-pro.json";
 import ImageViewer from "./ImageViewer";
@@ -66,6 +66,8 @@ interface EditorProps {
   } | null;
   manageLspDocument?: boolean;
   isolatedModel?: boolean;
+  gitDiff?: GitDiff;
+  gitUntracked?: boolean;
   onContentChange: (fileId: string, content: string) => void;
   onCursorChange: (fileId: string, cursor: OpenFile["cursor"]) => void;
 }
@@ -321,7 +323,7 @@ interface TerminalAnsiColors {
   brightWhite?: string;
 }
 
-const IMPORTED_THEMES = {
+const IMPORTED_THEMES: Record<string, ImportedVsCodeTheme> = {
   ...(vscodeThemesJson as Record<string, ImportedVsCodeTheme>),
   "one-dark-pro": oneDarkProJson as ImportedVsCodeTheme,
 };
@@ -390,6 +392,16 @@ export const editorThemeIds = [
 
 export function getThemeColors(theme: string) {
   return importedThemeColors[theme] ?? THEMES[theme] ?? THEMES["vs-dark"];
+}
+
+export function getThemeErrorColor(theme: string): string {
+  const themeDefinition = IMPORTED_THEMES[theme];
+  const diagnosticColor = themeDefinition?.colors["editorError.foreground"] ??
+    themeDefinition?.colors.errorForeground;
+  if (diagnosticColor) return diagnosticColor;
+  if (theme === "vs") return "#e51400";
+  if (theme === "hc-black") return "#ff0000";
+  return "#f48771";
 }
 
 function rotateAccent(accent: string, hueOffset: number, isLight: boolean) {
@@ -1132,6 +1144,8 @@ export default function Editor({
   searchNavigation,
   manageLspDocument = true,
   isolatedModel = false,
+  gitDiff,
+  gitUntracked = false,
   onContentChange,
   onCursorChange,
 }: EditorProps) {
@@ -1141,6 +1155,7 @@ export default function Editor({
     onCursorChange,
   });
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
+  const gitDecorationIds = useRef<string[]>([]);
   const searchNavigationRef = useRef(searchNavigation);
   const appliedSearchNavigationRef = useRef<number | null>(null);
   const editorModelUri = file
@@ -1306,12 +1321,9 @@ export default function Editor({
           );
         });
       }
-      monaco.editor
-        .getModels()
-        .filter((model) => getLspDocumentUri(model) === uri)
-        .forEach((model) =>
-          monaco.editor.setModelMarkers(model, "acepp-lsp", []),
-        );
+      // Keep the last published diagnostics when this editor view switches tabs.
+      // Monaco markers are shared by URI and remain the source for tab/Explorer
+      // decorations while the document is temporarily inactive.
     };
   }, [file?.path, file?.language, manageLspDocument, workspacePath]);
 
@@ -1353,9 +1365,28 @@ export default function Editor({
     workspacePath,
   ]);
 
+  const applyGitDecorations = useCallback((
+    editor: monaco.editor.IStandaloneCodeEditor,
+    diff: GitDiff | undefined = gitDiff,
+  ) => {
+    const model = editor.getModel();
+    if (!model || !diff || model.uri.fsPath !== file?.path) {
+      gitDecorationIds.current = editor.deltaDecorations(gitDecorationIds.current, []);
+      return;
+    }
+    const lineCount = model.getLineCount();
+    const lineDecorations: monaco.editor.IModelDeltaDecoration[] = [
+      ...diff.added.map((lineNumber) => ({ range: new monaco.Range(Math.max(1, Math.min(lineNumber, lineCount)), 1, Math.max(1, Math.min(lineNumber, lineCount)), 1), options: { isWholeLine: true, linesDecorationsClassName: gitUntracked ? "ace-git-untracked" : "ace-git-added" } })),
+      ...diff.modified.map((lineNumber) => ({ range: new monaco.Range(Math.max(1, Math.min(lineNumber, lineCount)), 1, Math.max(1, Math.min(lineNumber, lineCount)), 1), options: { isWholeLine: true, linesDecorationsClassName: "ace-git-modified" } })),
+      ...diff.deleted.map((lineNumber) => ({ range: new monaco.Range(Math.max(1, Math.min(lineNumber, lineCount)), 1, Math.max(1, Math.min(lineNumber, lineCount)), 1), options: { isWholeLine: true, glyphMarginClassName: "ace-git-deleted" } })),
+    ];
+    gitDecorationIds.current = editor.deltaDecorations(gitDecorationIds.current, lineDecorations);
+  }, [file?.path, gitDiff, gitUntracked]);
+
   const onMount: OnMount = useCallback(
     (editor, monaco) => {
       editorRef.current = editor;
+      applyGitDecorations(editor);
       registerLspProviders();
       for (const [name, colors] of Object.entries(THEMES)) {
         monaco.editor.defineTheme(name, {
@@ -1408,12 +1439,17 @@ export default function Editor({
       navigateToSearchMatch(editor);
       editor.focus();
     },
-    [config.theme, navigateToSearchMatch],
+    [applyGitDecorations, config.theme, navigateToSearchMatch],
   );
 
   useEffect(() => {
     if (editorRef.current) monaco.editor.setTheme(config.theme);
   }, [config.theme]);
+
+  useEffect(() => {
+    const editor = editorRef.current;
+    if (editor) applyGitDecorations(editor);
+  }, [applyGitDecorations]);
 
   return (
     <div className="editor-container min-h-0 flex-1 overflow-hidden">
@@ -1423,6 +1459,7 @@ export default function Editor({
         ) : (
           <MonacoEditor
             path={editorModelUri ?? undefined}
+            keepCurrentModel
             language={file.language}
             value={file.content}
             saveViewState
@@ -1438,6 +1475,7 @@ export default function Editor({
               wordWrap: config.wordWrap ? "on" : "off",
               minimap: { enabled: config.minimap },
               lineNumbers: config.lineNumbers ? "on" : "off",
+              glyphMargin: true,
               tabSize: config.tabSize,
               scrollBeyondLastLine: false,
               padding: { top: 12 },

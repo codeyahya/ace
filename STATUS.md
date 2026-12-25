@@ -208,3 +208,9 @@ pm run build passes.
 
 ## Completed (Codex)
 - Removed the external A2D.algoxh resource entry; the existing resources/toolchains mapping includes the local copy.
+
+## Completed (Codex)
+- Stabilized Git state and watcher refresh; added Explorer status letters, automatic active-terminal focus, and project-switch tab/model cleanup with stale-load invalidation. Rust tests/check and frontend build pass.
+
+## Completed (Codex)
+- Replaced titlebar view switches with an icon activity bar and kept Explorer/Codex mounted in hidden view containers to preserve state.

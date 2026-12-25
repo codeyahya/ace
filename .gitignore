@@ -8,9 +8,8 @@
 /coverage/
 
 # Rust and Tauri build output, including local verification targets and installers
-/src-tauri/target/
 /src-tauri/resources/codex/windows-x64/
-/target/
+target/
 
 # Tauri-generated permission schemas
 /src-tauri/gen/schemas/

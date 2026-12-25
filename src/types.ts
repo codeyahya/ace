@@ -25,6 +25,27 @@ export interface OpenFile {
   lastAccessed: number;
 }
 
+export interface GitFileStatus {
+  path: string;
+  staged: string | null;
+  unstaged: string | null;
+  untracked: boolean;
+  renamedFrom: string | null;
+  kind: "added" | "modified" | "deleted" | "renamed" | "clean";
+}
+
+export interface GitSnapshot {
+  repositoryRoot: string;
+  files: GitFileStatus[];
+}
+
+export interface GitDiff {
+  path: string;
+  added: number[];
+  modified: number[];
+  deleted: number[];
+}
+
 export interface AppConfig {
   theme: 'vs' | 'vs-dark' | 'hc-black' | string;
   fontFamily: string;

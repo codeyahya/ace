@@ -20,7 +20,7 @@ interface TerminalProps {
   onFilesystemChange: () => void; onClose: () => void;
 }
 interface TerminalSessionProps extends Omit<TerminalProps, 'onClose'> {
-  sessionId: string; active: boolean; onShellName: (id: string, name: string) => void;
+  sessionId: string; active: boolean; focusRequest: number; onShellName: (id: string, name: string) => void;
 }
 
 async function copyTerminalText(value: string): Promise<void> {
@@ -49,12 +49,13 @@ async function copyTerminalText(value: string): Promise<void> {
 export default function Terminal(props: TerminalProps) {
   const [sessions, setSessions] = useState(() => [{ id: `terminal-${crypto.randomUUID()}`, name: 'Terminal' }]);
   const [activeId, setActiveId] = useState(sessions[0].id);
+  const [focusRequest, setFocusRequest] = useState(0);
   const createSession = () => {
     const session = { id: `terminal-${crypto.randomUUID()}`, name: 'Terminal' };
     setSessions((current) => [...current, session]);
     setActiveId(session.id);
   };
-  const setShellName = (id: string, name: string) => setSessions((current) => current.map((session) => session.id === id ? { ...session, name } : session));
+  const setShellName = useCallback((id: string, name: string) => setSessions((current) => current.map((session) => session.id === id ? { ...session, name } : session)), []);
   const closeSession = (id: string) => {
     const remaining = sessions.filter((session) => session.id !== id);
     if (remaining.length === 0) {
@@ -84,13 +85,13 @@ export default function Terminal(props: TerminalProps) {
       </div>
       <div className="terminal-session-content">
         <div className="terminal-session-panes">
-          {sessions.map((session) => <TerminalSession key={session.id} {...props} sessionId={session.id} active={session.id === activeId} onShellName={setShellName} />)}
+          {sessions.map((session) => <TerminalSession key={session.id} {...props} sessionId={session.id} active={session.id === activeId} focusRequest={focusRequest} onShellName={setShellName} />)}
           {!sessions.length && <div className="terminal-empty">Create a terminal to get started.</div>}
         </div>
         <aside className="terminal-session-sidebar" aria-label="Terminal sessions">
           <button className="terminal-session-add" type="button" onClick={createSession} title="New terminal" aria-label="New terminal"><Plus size={16} /></button>
           {sessions.map((session, index) => <div key={session.id} className={`terminal-session-item${session.id === activeId ? ' active' : ''}`}>
-            <button type="button" className="terminal-session-select" onClick={() => setActiveId(session.id)} title={`${session.name} ${index + 1}`} aria-label={`Select ${session.name} ${index + 1}`} aria-pressed={session.id === activeId}><TerminalIcon size={16} /></button>
+            <button type="button" className="terminal-session-select" onClick={() => { setActiveId(session.id); setFocusRequest((request) => request + 1); }} title={`${session.name} ${index + 1}`} aria-label={`Select ${session.name} ${index + 1}`} aria-pressed={session.id === activeId}><TerminalIcon size={16} /></button>
           </div>)}
         </aside>
       </div>
@@ -98,7 +99,7 @@ export default function Terminal(props: TerminalProps) {
   );
 }
 
-function TerminalSession({ sessionId, active, hidden, workspacePath, config, colors, file, runRequest, onSaveFile, onFilesystemChange, onShellName }: TerminalSessionProps) {
+function TerminalSession({ sessionId, active, focusRequest, hidden, workspacePath, config, colors, file, runRequest, onSaveFile, onFilesystemChange, onShellName }: TerminalSessionProps) {
   const [shellName, setShellName] = useState('Terminal');
   const [isStarting, setIsStarting] = useState(false);
   const terminalElementRef = useRef<HTMLDivElement>(null);
@@ -130,8 +131,12 @@ function TerminalSession({ sessionId, active, hidden, workspacePath, config, col
       return false;
     });
     const inputListener = terminal.onData((data) => {
-      if (!startedRef.current) return;
-      inputQueueRef.current = inputQueueRef.current.then(() => terminalWrite(sessionId, new TextEncoder().encode(data))).catch((error: unknown) => terminal.write(`\r\n\x1b[31mTerminal input error: ${String(error)}\x1b[0m\r\n`));
+      inputQueueRef.current = inputQueueRef.current.then(async () => {
+        const pendingStart = startPromiseRef.current;
+        if (!startedRef.current && pendingStart) await pendingStart;
+        if (!startedRef.current) return;
+        await terminalWrite(sessionId, new TextEncoder().encode(data));
+      }).catch((error: unknown) => terminal.write(`\r\n\x1b[31mTerminal input error: ${String(error)}\x1b[0m\r\n`));
       if (data.includes('\r') || data.includes('\n')) filesystemChangeRef.current();
     });
     const resizeListener = terminal.onResize(({ cols, rows }) => { if (startedRef.current) void terminalResize(sessionId, cols, rows).catch((error: unknown) => terminal.write(`\r\n\x1b[31mTerminal resize error: ${String(error)}\x1b[0m\r\n`)); });
@@ -176,9 +181,25 @@ function TerminalSession({ sessionId, active, hidden, workspacePath, config, col
 
   useEffect(() => {
     if (!active || hidden) return;
-    void ensureStarted().catch((error: unknown) => terminalRef.current?.writeln(`\x1b[31mCould not start terminal: ${String(error)}\x1b[0m`));
-    requestAnimationFrame(() => { try { fitAddonRef.current?.fit(); } catch (error) { console.error('Could not fit terminal', error); } });
-  }, [active, ensureStarted, hidden]);
+    let disposed = false;
+    let focusFrame: number | null = null;
+    void ensureStarted().then(() => {
+      if (disposed || hiddenRef.current) return;
+      focusFrame = requestAnimationFrame(() => {
+        if (disposed || hiddenRef.current) return;
+        try {
+          fitAddonRef.current?.fit();
+          terminalRef.current?.focus();
+        } catch (error) {
+          console.error('Could not focus terminal', error);
+        }
+      });
+    }).catch((error: unknown) => terminalRef.current?.writeln(`\x1b[31mCould not start terminal: ${String(error)}\x1b[0m`));
+    return () => {
+      disposed = true;
+      if (focusFrame !== null) cancelAnimationFrame(focusFrame);
+    };
+  }, [active, ensureStarted, focusRequest, hidden]);
   useEffect(() => { if (!active || !workspacePath || workspacePath === lastWorkspaceRef.current || !startedRef.current) return; lastWorkspaceRef.current = workspacePath; void terminalSetDirectory(sessionId, workspacePath).catch((error: unknown) => terminalRef.current?.writeln(`\r\n\x1b[31mCould not change terminal directory: ${String(error)}\x1b[0m`)); }, [active, sessionId, workspacePath]);
 
   const runCode = useCallback(async () => {

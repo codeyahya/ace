@@ -8,8 +8,10 @@ import {
   useEffect,
   useCallback,
   useRef,
+  useMemo,
   type CSSProperties,
 } from "react";
+import * as monaco from "monaco-editor";
 import FileExplorer from "./FileExplorer";
 import TabBar from "./TabBar";
 import Editor from "./Editor";
@@ -20,10 +22,12 @@ import Settings from "./Settings";
 import FileSearch from "./FileSearch";
 import CustomizeUI from "./CustomizeUI";
 import CodexPanel from "./CodexPanel";
-import { Bot, FolderTree } from "lucide-react";
-import { getThemeColors } from "./Editor";
+import { Bot, Files } from "lucide-react";
+import { getThemeColors, getThemeErrorColor } from "./Editor";
 import {
   deletePath,
+  getGitDiff,
+  getGitSnapshot,
   getLaunchPaths,
   onFsFileChanged,
   openDialog,
@@ -39,7 +43,20 @@ import {
   watchRemove,
   type FsFileChangedPayload,
 } from "../services/tauri";
-import { getLanguageId, type AppConfig, type OpenFile } from "../types";
+import { getLanguageId, type AppConfig, type GitDiff, type OpenFile } from "../types";
+import {
+  createGitStatusMap,
+  EMPTY_GIT_STATUSES,
+  gitSnapshotSignature,
+  gitStatusForPath,
+  normalizeGitPath,
+  type GitDecorationState,
+} from "../services/gitDecorations";
+import {
+  buildDiagnosticErrorFolders,
+  diagnosticErrorSetsEqual,
+  normalizeDiagnosticPath,
+} from "../services/diagnostics";
 import {
   getCurrentWindow,
   type CloseRequestedEvent,
@@ -62,6 +79,11 @@ const MIN_TERMINAL_HEIGHT = 100;
 const MAX_TERMINAL_HEIGHT = 800;
 const MIN_EDITOR_HEIGHT = 140;
 const RECOVERY_STORAGE_PREFIX = "acepp-crash-recovery-v1";
+const EMPTY_GIT_DIFFS: Map<string, GitDiff> = new Map();
+const SIDEBAR_VIEWS = [
+  { id: "explorer", label: "Explorer", Icon: Files },
+  { id: "codex", label: "Codex", Icon: Bot },
+] as const;
 
 interface RecoveryDraft {
   path: string;
@@ -93,6 +115,10 @@ function normalizeFsPath(path: string) {
     : trimmed;
 }
 
+function isGitMetadataPath(path: string) {
+  return path.split(/[\\/]+/).some((segment) => segment.toLowerCase() === ".git");
+}
+
 function isPathWithin(path: string, root: string) {
   const normalizedPath = normalizeFsPath(path);
   const normalizedRoot = normalizeFsPath(root);
@@ -100,6 +126,17 @@ function isPathWithin(path: string, root: string) {
     normalizedPath === normalizedRoot ||
     normalizedPath.startsWith(`${normalizedRoot}/`)
   );
+}
+
+function disposeEditorModelsForPath(path: string, includeDescendants = false) {
+  const normalizedPath = normalizeFsPath(path);
+  for (const model of monaco.editor.getModels()) {
+    const modelPath = normalizeFsPath(model.uri.fsPath);
+    if (modelPath === normalizedPath ||
+        (includeDescendants && modelPath.startsWith(`${normalizedPath}/`))) {
+      model.dispose();
+    }
+  }
 }
 
 function pathsOverlap(left: string, right: string) {
@@ -250,12 +287,18 @@ export default function AppLayout({
     requestId: number;
   } | null>(null);
   const [showCustomize, setShowCustomize] = useState(false);
-  const [showExplorer, setShowExplorer] = useState(true);
-  const [showCodex, setShowCodex] = useState(false);
+  const [sidebarVisible, setSidebarVisible] = useState(true);
+  const [activeSidebarView, setActiveSidebarView] = useState<"explorer" | "codex">("explorer");
   const [showTerminal, setShowTerminal] = useState(false);
   const [lspStatuses, setLspStatuses] = useState<Map<string, LspStatus>>(
     () => new Map(),
   );
+  const [diagnosticErrorPaths, setDiagnosticErrorPaths] = useState<Set<string>>(() => new Set());
+  const [gitState, setGitState] = useState<GitDecorationState>(() => workspacePath
+    ? { kind: "detecting", workspacePath }
+    : { kind: "disabled" });
+  const [gitDiffs, setGitDiffs] = useState<Map<string, GitDiff>>(() => new Map());
+  const [gitDiffRefreshVersion, setGitDiffRefreshVersion] = useState(0);
   const [runRequest, setRunRequest] = useState(0);
   const [pendingRunFileId, setPendingRunFileId] = useState<string | null>(null);
   const [sidebarWidth, setSidebarWidth] = useState(config.ui.sidebarWidth);
@@ -276,6 +319,14 @@ export default function AppLayout({
     action: "window" | "workspace";
   } | null>(null);
   const openingPaths = useRef(new Set<string>());
+  const gitRequestRef = useRef(0);
+  const gitDiffRequestRef = useRef(0);
+  const gitStateRef = useRef(gitState);
+  const workspacePathRef = useRef(workspacePath);
+  const workspaceGenerationRef = useRef(0);
+  const workspaceSwitchRequestRef = useRef(0);
+  gitStateRef.current = gitState;
+  workspacePathRef.current = workspacePath;
   const externalReadVersionsRef = useRef(new Map<string, number>());
   const sessionRestoredRef = useRef(false);
   const launchPathsHandledRef = useRef(false);
@@ -412,6 +463,7 @@ export default function AppLayout({
     : "Awesome Code Editor++";
   const splitFile = openFiles.find((f) => f.id === splitFileId) ?? null;
   const themeColors = getThemeColors(config.theme);
+  const themeErrorColor = getThemeErrorColor(config.theme);
   openFilesRef.current = openFiles;
   configRef.current = config;
   onConfigChangeRef.current = onConfigChange;
@@ -460,6 +512,7 @@ export default function AppLayout({
 
   useEffect(() => {
     let cancelled = false;
+    const restoreGeneration = workspaceGenerationRef.current;
     if (isBlankWindow) {
       sessionRestoredRef.current = true;
       setSessionRestored(true);
@@ -467,7 +520,7 @@ export default function AppLayout({
     }
 
     const restoreSafetyTimer = window.setTimeout(() => {
-      if (!cancelled && !sessionRestoredRef.current) {
+      if (!cancelled && restoreGeneration === workspaceGenerationRef.current && !sessionRestoredRef.current) {
         sessionRestoredRef.current = true;
         setSessionRestored(true);
         window.alert(
@@ -501,7 +554,7 @@ export default function AppLayout({
       }),
     )
       .then((results) => {
-        if (cancelled) return;
+        if (cancelled || restoreGeneration !== workspaceGenerationRef.current) return;
         const restoredFiles = results.flatMap((result) =>
           result.file ? [result.file] : [],
         );
@@ -527,7 +580,7 @@ export default function AppLayout({
         }
       })
       .catch((error: unknown) => {
-        if (cancelled) return;
+        if (cancelled || restoreGeneration !== workspaceGenerationRef.current) return;
         console.error("Could not restore the previous session", error);
         sessionRestoredRef.current = true;
         setSessionRestored(true);
@@ -624,6 +677,154 @@ export default function AppLayout({
   }, [workspacePath]);
 
   useEffect(() => {
+    let disposed = false;
+
+    const refreshInitialErrors = () => {
+      const next = new Set<string>();
+      for (const marker of monaco.editor.getModelMarkers({})) {
+        if (marker.severity === monaco.MarkerSeverity.Error && marker.resource.scheme === "file") {
+          next.add(normalizeDiagnosticPath(marker.resource.fsPath));
+        }
+      }
+      if (!disposed) setDiagnosticErrorPaths((previous) =>
+        diagnosticErrorSetsEqual(previous, next) ? previous : next,
+      );
+    };
+
+    const refreshChangedResources = (resources: readonly monaco.Uri[]) => {
+      const changed = new Map<string, monaco.Uri>();
+      for (const resource of resources) {
+        if (resource.scheme === "file") changed.set(normalizeDiagnosticPath(resource.fsPath), resource);
+      }
+      if (changed.size === 0) return;
+      setDiagnosticErrorPaths((previous) => {
+        const next = new Set(previous);
+        for (const [path, resource] of changed) {
+          const modelResources = monaco.editor.getModels()
+            .filter((model) => normalizeDiagnosticPath(model.uri.fsPath) === path)
+            .map((model) => model.uri);
+          const resourcesToCheck = new Map<string, monaco.Uri>([[resource.toString(), resource]]);
+          for (const modelResource of modelResources) resourcesToCheck.set(modelResource.toString(), modelResource);
+          const hasErrors = [...resourcesToCheck.values()].some((modelResource) =>
+            monaco.editor.getModelMarkers({ resource: modelResource })
+              .some((marker) => marker.severity === monaco.MarkerSeverity.Error),
+          );
+          if (hasErrors) next.add(path);
+          else next.delete(path);
+        }
+        return diagnosticErrorSetsEqual(previous, next) ? previous : next;
+      });
+    };
+
+    const subscription = monaco.editor.onDidChangeMarkers(refreshChangedResources);
+    refreshInitialErrors();
+    return () => {
+      disposed = true;
+      subscription.dispose();
+    };
+  }, []);
+
+  const diagnosticErrorFolders = useMemo(
+    () => buildDiagnosticErrorFolders(diagnosticErrorPaths),
+    [diagnosticErrorPaths],
+  );
+
+  const refreshGitStatus = useCallback(async (forceDetection = false) => {
+    const targetWorkspace = workspacePath;
+    if (!targetWorkspace) {
+      if (gitStateRef.current.kind !== "disabled") setGitState({ kind: "disabled" });
+      return;
+    }
+    const current = gitStateRef.current;
+    const sameWorkspace = current.kind !== "disabled" &&
+      normalizeGitPath(current.workspacePath) === normalizeGitPath(targetWorkspace);
+    if (!forceDetection && sameWorkspace && current.kind !== "active") return;
+
+    const requestId = ++gitRequestRef.current;
+    if (!sameWorkspace) setGitState({ kind: "detecting", workspacePath: targetWorkspace });
+    try {
+      const snapshot = await getGitSnapshot(targetWorkspace);
+      if (requestId !== gitRequestRef.current ||
+          normalizeGitPath(workspacePathRef.current ?? "") !== normalizeGitPath(targetWorkspace)) return;
+      if (!snapshot) {
+        setGitState((previous) => previous.kind === "no-repository" &&
+          normalizeGitPath(previous.workspacePath) === normalizeGitPath(targetWorkspace)
+          ? previous
+          : { kind: "no-repository", workspacePath: targetWorkspace });
+        setGitDiffs((previous) => previous.size === 0 ? previous : new Map());
+        return;
+      }
+      const signature = gitSnapshotSignature(snapshot);
+      const previous = gitStateRef.current;
+      if (!(previous.kind === "active" &&
+          normalizeGitPath(previous.workspacePath) === normalizeGitPath(targetWorkspace) &&
+          previous.signature === signature)) {
+        setGitState({
+          kind: "active",
+          workspacePath: targetWorkspace,
+          repositoryRoot: snapshot.repositoryRoot,
+          files: createGitStatusMap(snapshot),
+          signature,
+        });
+      }
+      setGitDiffRefreshVersion((version) => version + 1);
+    } catch (error) {
+      if (requestId !== gitRequestRef.current ||
+          normalizeGitPath(workspacePathRef.current ?? "") !== normalizeGitPath(targetWorkspace)) return;
+      const message = String(error);
+      setGitState((previous) => previous.kind === "error" &&
+        normalizeGitPath(previous.workspacePath) === normalizeGitPath(targetWorkspace) &&
+        previous.message === message
+        ? previous
+        : { kind: "error", workspacePath: targetWorkspace, message });
+      setGitDiffs((previous) => previous.size === 0 ? previous : new Map());
+      console.warn("Git decorations are unavailable for this workspace", error);
+    }
+  }, [workspacePath]);
+
+  useEffect(() => {
+    gitRequestRef.current += 1;
+    if (!workspacePath) {
+      setGitState({ kind: "disabled" });
+      setGitDiffs((previous) => previous.size === 0 ? previous : new Map());
+      return;
+    }
+    setGitState({ kind: "detecting", workspacePath });
+    void refreshGitStatus(true);
+    return () => { gitRequestRef.current += 1; };
+  }, [refreshGitStatus, workspacePath]);
+
+  const gitStatuses = gitState.kind === "active" &&
+    normalizeGitPath(gitState.workspacePath) === normalizeGitPath(workspacePath ?? "")
+    ? gitState.files
+    : EMPTY_GIT_STATUSES;
+  const visibleGitDiffs = gitState.kind === "active" &&
+    normalizeGitPath(gitState.workspacePath) === normalizeGitPath(workspacePath ?? "")
+    ? gitDiffs
+    : EMPTY_GIT_DIFFS;
+
+  useEffect(() => {
+    const requestId = ++gitDiffRequestRef.current;
+    if (!workspacePath || gitState.kind !== "active" ||
+        normalizeGitPath(gitState.workspacePath) !== normalizeGitPath(workspacePath)) {
+      setGitDiffs((previous) => previous.size === 0 ? previous : new Map());
+      return () => { gitDiffRequestRef.current += 1; };
+    }
+    let disposed = false;
+    const candidates = openFiles.filter((file) => gitStatusForPath(gitStatuses, file.path));
+    void Promise.all(candidates.map(async (file) => {
+      try { return [file.path, await getGitDiff(workspacePath, file.path)] as const; }
+      catch { return null; }
+    })).then((results) => {
+      if (disposed || requestId !== gitDiffRequestRef.current ||
+          normalizeGitPath(workspacePathRef.current ?? "") !== normalizeGitPath(workspacePath)) return;
+      const next = new Map(results.filter((entry): entry is readonly [string, GitDiff] => entry !== null));
+      setGitDiffs((previous) => JSON.stringify([...previous]) === JSON.stringify([...next]) ? previous : next);
+    });
+    return () => { disposed = true; gitDiffRequestRef.current += 1; };
+  }, [gitDiffRefreshVersion, gitState, gitStatuses, openFilePathsKey, workspacePath]);
+
+  useEffect(() => {
     const root = document.documentElement;
     const previousSurface = root.style.getPropertyValue("--surface");
     const previousForeground = root.style.getPropertyValue("--foreground");
@@ -687,6 +888,7 @@ export default function AppLayout({
 
   const handleOpenFile = useCallback(
     async (path: string) => {
+      const requestGeneration = workspaceGenerationRef.current;
       const isAbsolutePath =
         path.startsWith("/") ||
         /^[A-Za-z]:[\\/]/.test(path) ||
@@ -696,6 +898,7 @@ export default function AppLayout({
           ? `${workspacePath.replace(/[\\/]+$/, "")}/${path.replace(/^[\\/]+/, "")}`
           : path;
       const normalizedPath = normalizeFsPath(resolvedPath);
+      const openingKey = `${requestGeneration}\u0000${normalizedPath}`;
       const existing = openFilesRef.current.find(
         (file) => normalizeFsPath(file.path) === normalizedPath,
       );
@@ -703,14 +906,15 @@ export default function AppLayout({
         setActiveFileId(existing.id);
         return existing.id;
       }
-      if (openingPaths.current.has(resolvedPath)) return null;
-      openingPaths.current.add(resolvedPath);
-      setOpeningOperation(`file:${resolvedPath}`, true);
+      if (openingPaths.current.has(openingKey)) return null;
+      openingPaths.current.add(openingKey);
+      setOpeningOperation(`file:${openingKey}`, true);
       const id = `${resolvedPath}-${Date.now()}`;
       try {
         const result = isImagePath(resolvedPath)
           ? { content: "" }
           : await readFile(resolvedPath);
+        if (requestGeneration !== workspaceGenerationRef.current) return null;
         const newFile: OpenFile = {
           id,
           path: resolvedPath,
@@ -731,8 +935,8 @@ export default function AppLayout({
         window.alert(`Could not open file ${resolvedPath}: ${String(error)}`);
         return null;
       } finally {
-        openingPaths.current.delete(resolvedPath);
-        setOpeningOperation(`file:${resolvedPath}`, false);
+        openingPaths.current.delete(openingKey);
+        setOpeningOperation(`file:${openingKey}`, false);
       }
     },
     [setOpeningOperation, updateOpenFiles, workspacePath],
@@ -867,6 +1071,11 @@ export default function AppLayout({
       },
     });
     await setLastWorkspace(null);
+    workspaceGenerationRef.current += 1;
+    workspaceSwitchRequestRef.current += 1;
+    gitRequestRef.current += 1;
+    gitDiffRequestRef.current += 1;
+    openingPaths.current.clear();
     openFilesRef.current = [];
     lastClosedFilesRef.current = [];
     externalReadVersionsRef.current.clear();
@@ -1009,6 +1218,7 @@ export default function AppLayout({
 
   const handleOpenWorkspace = useCallback(
     async (path: string) => {
+      const switchRequest = ++workspaceSwitchRequestRef.current;
       const recent = [
         path,
         ...config.workspaces.recent.filter((item) => item !== path),
@@ -1018,7 +1228,28 @@ export default function AppLayout({
           ...config,
           workspaces: { ...config.workspaces, lastWorkspace: path, recent },
         });
+        if (switchRequest !== workspaceSwitchRequestRef.current) return;
         await setLastWorkspace(path);
+        if (switchRequest !== workspaceSwitchRequestRef.current) return;
+        if (normalizeFsPath(workspacePath ?? "") !== normalizeFsPath(path)) {
+          workspaceGenerationRef.current += 1;
+          gitRequestRef.current += 1;
+          gitDiffRequestRef.current += 1;
+          openingPaths.current.clear();
+          externalReadVersionsRef.current.clear();
+          lastClosedFilesRef.current = [];
+          updateOpenFiles(() => []);
+          setActiveFileId(null);
+          setSplitEditorOpen(false);
+          setSplitFileId(null);
+          setSearchNavigation(null);
+          searchNavigationIdRef.current += 1;
+          setPendingRunFileId(null);
+          sessionRestoredRef.current = true;
+          setSessionRestored(true);
+          setGitState({ kind: "detecting", workspacePath: path });
+          setGitDiffs((previous) => previous.size === 0 ? previous : new Map());
+        }
         setWorkspacePath(path);
         setSelectedNode(null);
       } catch (error) {
@@ -1026,7 +1257,7 @@ export default function AppLayout({
         window.alert(`Could not open workspace: ${String(error)}`);
       }
     },
-    [config, onConfigChange],
+    [config, onConfigChange, updateOpenFiles, workspacePath],
   );
 
   const openRecentWorkspace = useCallback((path: string) => {
@@ -1275,6 +1506,7 @@ export default function AppLayout({
 
   const handlePathRenamed = useCallback(
     (oldPath: string, newPath: string) => {
+      disposeEditorModelsForPath(oldPath, true);
       const pathMatches = (path: string) =>
         path === oldPath ||
         path.startsWith(`${oldPath.replace(/[\\/]+$/, "")}\\`) ||
@@ -1314,6 +1546,7 @@ export default function AppLayout({
 
   const handlePathDeleted = useCallback(
     (deletedPath: string) => {
+      disposeEditorModelsForPath(deletedPath, true);
       const pathMatches = (path: string) =>
         path === deletedPath ||
         path.startsWith(`${deletedPath.replace(/[\\/]+$/, "")}\\`) ||
@@ -1481,10 +1714,20 @@ export default function AppLayout({
       refreshTimer = null;
       const changes = [...pendingChanges.values()];
       pendingChanges.clear();
-      setFilesystemChangeVersion((version) => version + 1);
-      changes.forEach((change) => {
+      const metadataChanges = changes.filter((change) =>
+        isGitMetadataPath(change.path) || Boolean(change.oldPath && isGitMetadataPath(change.oldPath)),
+      );
+      const workspaceChanges = changes.filter((change) => !metadataChanges.includes(change));
+      if (workspaceChanges.length > 0) setFilesystemChangeVersion((version) => version + 1);
+      workspaceChanges.forEach((change) => {
         void handleWatchedFileChange(change);
       });
+      const state = gitStateRef.current;
+      const stateMatchesWorkspace = state.kind !== "disabled" &&
+        normalizeGitPath(state.workspacePath) === normalizeGitPath(workspacePath ?? "");
+      if (metadataChanges.length > 0 || (stateMatchesWorkspace && state.kind === "active" && workspaceChanges.length > 0)) {
+        void refreshGitStatus(metadataChanges.length > 0);
+      }
     };
 
     const startWatching = async () => {
@@ -1555,7 +1798,7 @@ export default function AppLayout({
         ),
       );
     };
-  }, [watchRootsKey, handleWatchedFileChange]);
+  }, [watchRootsKey, handleWatchedFileChange, refreshGitStatus, workspacePath]);
 
   const toggleWindowMaximize = async () => {
     try {
@@ -1625,6 +1868,7 @@ export default function AppLayout({
       const closingIndex = currentFiles.findIndex((file) => file.id === id);
       if (closingIndex < 0) return;
       const closedFile = currentFiles[closingIndex];
+      disposeEditorModelsForPath(closedFile.path);
       lastClosedFilesRef.current = [
         closedFile,
         ...lastClosedFilesRef.current.filter(
@@ -1867,10 +2111,10 @@ export default function AppLayout({
       label: "View",
       items: [
         {
-          label: `${showExplorer ? "Hide" : "Show"} Explorer`,
+          label: `${sidebarVisible ? "Hide" : "Show"} Sidebar`,
           shortcut: "Ctrl+B",
           action: () => {
-            setShowExplorer((visible) => !visible);
+            setSidebarVisible((visible) => !visible);
             setOpenMenu(null);
           },
         },
@@ -2151,7 +2395,7 @@ export default function AppLayout({
       } else if (primary && !event.shiftKey && !event.altKey && key === "b") {
         event.preventDefault();
         event.stopPropagation();
-        setShowExplorer((visible) => !visible);
+        setSidebarVisible((visible) => !visible);
       } else if (primary && event.altKey && !event.shiftKey && key === "n") {
         event.preventDefault();
         event.stopPropagation();
@@ -2223,6 +2467,7 @@ export default function AppLayout({
           "--panel": themeColors.background,
           "--foreground": themeColors.foreground,
           "--accent": themeColors.accent,
+          "--errorForeground": themeErrorColor,
           "--muted": `${themeColors.foreground.slice(0, 7)}99`,
           "--selection": themeColors.selection,
           "--hover": `color-mix(in srgb, ${themeColors.foreground} 12%, ${themeColors.background})`,
@@ -2323,20 +2568,6 @@ export default function AppLayout({
         <div className="titlebar-actions">
           <button
             type="button"
-            className={`titlebar-codex icon-button ${showCodex ? "active" : ""}`}
-            aria-label="Codex Agent"
-            title="Open Codex Agent"
-            onClick={() => { setShowCodex(true); setShowExplorer(false); }}
-          ><Bot size={17} aria-hidden="true" /></button>
-          <button
-            type="button"
-            className={`titlebar-explorer icon-button ${showExplorer ? "active" : ""}`}
-            aria-label="File Explorer"
-            title="Open File Explorer"
-            onClick={() => { setShowExplorer(true); setShowCodex(false); }}
-          ><FolderTree size={16} aria-hidden="true" /></button>
-          <button
-            type="button"
             className="titlebar-run icon-button"
             aria-label="Run active file"
             title={
@@ -2403,78 +2634,97 @@ export default function AppLayout({
 
       <div
         className="app-body"
-        style={{ backgroundColor: themeColors.background, "--sidebar-width": `${showCodex ? Math.max(sidebarWidth, 360) : sidebarWidth}px` } as CSSProperties}
+        style={{ backgroundColor: themeColors.background, "--sidebar-width": `${activeSidebarView === "codex" ? Math.max(sidebarWidth, 360) : sidebarWidth}px` } as CSSProperties}
       >
-        {(showExplorer || showCodex) && (
-          <>
-            <aside
-              className={`sidebar ${showCodex ? "codex-sidebar" : ""}`}
-              style={{ backgroundColor: themeColors.background }}
-            >
-              <div className="sidebar-content">
-                {showCodex ? <CodexPanel
-                  workspacePath={workspacePath}
-                  activeFilePath={activeFile?.path ?? null}
-                  onOpenFile={(path) => { void handleOpenFile(path); }}
-                  onClose={() => { setShowCodex(false); setShowExplorer(true); }}
-                /> : <FileExplorer
-                  workspacePath={workspacePath}
-                  refreshVersion={filesystemChangeVersion}
-                  selectedNode={selectedNode}
-                  onNodeSelect={setSelectedNode}
-                  expandedPaths={expandedPaths}
-                  onExpandedPathsChange={setExpandedPaths}
-                  onOpenFile={handleOpenFile}
-                  onRunFile={(path) => {
-                    void requestRunFile(path);
-                  }}
-                  onPathRenamed={handlePathRenamed}
-                  onPathDeleted={handlePathDeleted}
-                  onLoadingChange={handleWorkspaceLoadingChange}
-                />}
-              </div>
-            </aside>
-            <div
-              className="sidebar-resizer"
-              role="separator"
-              aria-label={showCodex ? "Resize Codex panel" : "Resize file explorer"}
-              aria-orientation="vertical"
-              aria-valuemin={MIN_SIDEBAR_WIDTH}
-              aria-valuemax={MAX_SIDEBAR_WIDTH}
-              aria-valuenow={sidebarWidth}
-              tabIndex={0}
-              onPointerDown={(event) => {
-                event.currentTarget.setPointerCapture(event.pointerId);
-                resizeSidebar(event);
-              }}
-              onPointerMove={(event) => {
-                if (event.buttons === 1) resizeSidebar(event);
-              }}
-              onPointerUp={finishSidebarResize}
-              onKeyDown={(event) => {
-                if (event.key !== "ArrowLeft" && event.key !== "ArrowRight")
-                  return;
-                event.preventDefault();
-                const delta = event.key === "ArrowLeft" ? -10 : 10;
-                const width = Math.min(
-                  MAX_SIDEBAR_WIDTH,
-                  Math.max(MIN_SIDEBAR_WIDTH, sidebarWidthRef.current + delta),
-                );
-                sidebarWidthRef.current = width;
-                setSidebarWidth(width);
-                void onConfigChange({
-                  ...config,
-                  ui: { ...config.ui, sidebarWidth: width },
-                }).catch((error) => {
-                  console.error("Could not save sidebar width", error);
-                  window.alert(
-                    `Could not save sidebar width: ${String(error)}`,
-                  );
-                });
-              }}
-            />
-          </>
-        )}
+        <aside
+          className={`sidebar${sidebarVisible ? "" : " sidebar-collapsed"}`}
+          style={{ backgroundColor: themeColors.background }}
+          aria-label="Sidebar"
+        >
+          <nav className="sidebar-activity-bar" aria-label="Sidebar views">
+            {SIDEBAR_VIEWS.map(({ id, label, Icon }) => (
+              <button
+                key={id}
+                type="button"
+                className={`sidebar-activity-button${activeSidebarView === id ? " active" : ""}`}
+                aria-label={label}
+                aria-pressed={activeSidebarView === id}
+                title={label}
+                onClick={() => setActiveSidebarView(id)}
+              >
+                <Icon size={18} strokeWidth={1.8} aria-hidden="true" />
+              </button>
+            ))}
+          </nav>
+          <div className="sidebar-content">
+            <div className="sidebar-view" hidden={activeSidebarView !== "explorer"}>
+              <FileExplorer
+                workspacePath={workspacePath}
+                gitStatuses={gitStatuses}
+                diagnosticErrors={diagnosticErrorPaths}
+                diagnosticErrorFolders={diagnosticErrorFolders}
+                refreshVersion={filesystemChangeVersion}
+                selectedNode={selectedNode}
+                onNodeSelect={setSelectedNode}
+                expandedPaths={expandedPaths}
+                onExpandedPathsChange={setExpandedPaths}
+                onOpenFile={handleOpenFile}
+                onRunFile={(path) => {
+                  void requestRunFile(path);
+                }}
+                onPathRenamed={handlePathRenamed}
+                onPathDeleted={handlePathDeleted}
+                onLoadingChange={handleWorkspaceLoadingChange}
+              />
+            </div>
+            <div className="sidebar-view" hidden={activeSidebarView !== "codex"}>
+              <CodexPanel
+                workspacePath={workspacePath}
+                activeFilePath={activeFile?.path ?? null}
+                onOpenFile={(path) => { void handleOpenFile(path); }}
+                onClose={() => setActiveSidebarView("explorer")}
+              />
+            </div>
+          </div>
+        </aside>
+        <div
+          className="sidebar-resizer"
+          hidden={!sidebarVisible}
+          role="separator"
+          aria-label={activeSidebarView === "codex" ? "Resize Codex panel" : "Resize file explorer"}
+          aria-orientation="vertical"
+          aria-valuemin={MIN_SIDEBAR_WIDTH}
+          aria-valuemax={MAX_SIDEBAR_WIDTH}
+          aria-valuenow={sidebarWidth}
+          tabIndex={sidebarVisible ? 0 : -1}
+          onPointerDown={(event) => {
+            event.currentTarget.setPointerCapture(event.pointerId);
+            resizeSidebar(event);
+          }}
+          onPointerMove={(event) => {
+            if (event.buttons === 1) resizeSidebar(event);
+          }}
+          onPointerUp={finishSidebarResize}
+          onKeyDown={(event) => {
+            if (event.key !== "ArrowLeft" && event.key !== "ArrowRight")
+              return;
+            event.preventDefault();
+            const delta = event.key === "ArrowLeft" ? -10 : 10;
+            const width = Math.min(
+              MAX_SIDEBAR_WIDTH,
+              Math.max(MIN_SIDEBAR_WIDTH, sidebarWidthRef.current + delta),
+            );
+            sidebarWidthRef.current = width;
+            setSidebarWidth(width);
+            void onConfigChange({
+              ...config,
+              ui: { ...config.ui, sidebarWidth: width },
+            }).catch((error) => {
+              console.error("Could not save sidebar width", error);
+              window.alert(`Could not save sidebar width: ${String(error)}`);
+            });
+          }}
+        />
 
         <main
           className="main-panel"
@@ -2494,6 +2744,8 @@ export default function AppLayout({
               <TabBar
                 openFiles={openFiles}
                 activeFileId={activeFileId}
+                gitStatuses={gitStatuses}
+                diagnosticErrors={diagnosticErrorPaths}
                 onTabClick={handleOpenFile}
                 onTabClose={handleCloseFile}
               />
@@ -2503,6 +2755,8 @@ export default function AppLayout({
                 <div className="editor-split-pane">
                   <Editor
                     file={activeFile}
+                    gitDiff={activeFile ? visibleGitDiffs.get(activeFile.path) : undefined}
+                    gitUntracked={activeFile ? gitStatusForPath(gitStatuses, activeFile.path)?.untracked : false}
                     workspacePath={workspacePath}
                     config={config}
                     searchNavigation={searchNavigation}
@@ -2548,6 +2802,8 @@ export default function AppLayout({
                       {splitFile ? (
                         <Editor
                           file={splitFile}
+                          gitDiff={splitFile ? visibleGitDiffs.get(splitFile.path) : undefined}
+                          gitUntracked={splitFile ? gitStatusForPath(gitStatuses, splitFile.path)?.untracked : false}
                           workspacePath={workspacePath}
                           config={config}
                           searchNavigation={searchNavigation}

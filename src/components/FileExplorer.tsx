@@ -13,6 +13,8 @@ import {
   revealPath,
 } from '../services/tauri';
 import type { FileTreeNode } from '../types';
+import { gitDecorationKind, gitFolderDecoration, gitStatusClass, gitStatusDescription, gitStatusForPath, gitStatusLetter, type GitStatusMap } from '../services/gitDecorations';
+import { diagnosticFileHasErrors, diagnosticFolderHasErrors, type DiagnosticErrorPaths } from '../services/diagnostics';
 
 interface FileExplorerProps {
   workspacePath: string | null;
@@ -26,6 +28,9 @@ interface FileExplorerProps {
   onPathDeleted?: (path: string) => void;
   onLoadingChange?: (path: string, isLoading: boolean) => void;
   refreshVersion: number;
+  gitStatuses: GitStatusMap;
+  diagnosticErrors: DiagnosticErrorPaths;
+  diagnosticErrorFolders: ReadonlySet<string>;
 }
 
 interface ContextMenuState {
@@ -61,6 +66,9 @@ export default function FileExplorer({
   onPathDeleted,
   onLoadingChange,
   refreshVersion,
+  gitStatuses,
+  diagnosticErrors,
+  diagnosticErrorFolders,
 }: FileExplorerProps) {
   const [localTree, setLocalTree] = useState<FileTreeNode[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -280,13 +288,21 @@ export default function FileExplorer({
 
   const renderNode = (node: FileTreeNode): ReactNode => {
     const isDirectory = node.type === 'directory';
+    const gitStatus = isDirectory ? undefined : gitStatusForPath(gitStatuses, node.path);
+    const folderDecoration = isDirectory ? gitFolderDecoration(gitStatuses, node.path) : undefined;
+    const gitKind = folderDecoration?.kind ?? gitDecorationKind(gitStatus);
+    const gitLetter = folderDecoration?.letter ?? gitStatusLetter(gitStatus);
+    const gitDescription = gitStatusDescription(gitStatus, folderDecoration?.kind);
+    const hasDiagnosticError = isDirectory
+      ? diagnosticFolderHasErrors(diagnosticErrorFolders, node.path)
+      : diagnosticFileHasErrors(diagnosticErrors, node.path);
     const isExpanded = expandedPaths.has(node.path);
     const isSelected = selectedNode === node.path;
     return (
       <div key={node.path}>
         <div
           ref={isSelected ? selectedNodeRef : undefined}
-          className={`explorer-node group flex h-7 cursor-pointer items-center gap-2 pr-2 ${isSelected ? 'selected' : ''}`}
+          className={`explorer-node group flex h-7 cursor-pointer items-center gap-2 pr-2 ${isSelected ? 'selected' : ''} ${gitStatusClass(gitKind)}`}
           style={{ paddingLeft: 8 + node.depth * 14 }}
           role="treeitem"
           aria-expanded={isDirectory ? isExpanded : undefined}
@@ -315,11 +331,17 @@ export default function FileExplorer({
                 : <Folder size={14} strokeWidth={1.7} aria-hidden="true" />)
               : <FileTypeIcon path={node.path} />}
           </span>
-          <span className="min-w-0 flex-1 truncate">{node.name || node.path}</span>
+          <span className={`min-w-0 flex-1 truncate ${gitStatusClass(gitKind)} ${hasDiagnosticError ? 'diagnostic-error' : ''}`}>{node.name || node.path}</span>
           {isDirectory && (
             <span className="hidden shrink-0 items-center gap-0.5 group-hover:flex" onClick={(event) => event.stopPropagation()}>
               <button className="explorer-action icon-button rounded px-1 text-xs" title="New file" onClick={() => void handleCreateFile(node.path)}><FilePlus size={14} strokeWidth={1.8} aria-hidden="true" /></button>
               <button className="explorer-action icon-button rounded px-1 text-xs" title="New folder" onClick={() => void handleCreateDirectory(node.path)}><FolderPlus size={14} strokeWidth={1.8} aria-hidden="true" /></button>
+            </span>
+          )}
+          {(hasDiagnosticError || gitLetter) && (
+            <span className="explorer-item-badges">
+              {hasDiagnosticError && <span className="diagnostic-error-indicator diagnostic-error" aria-label={isDirectory ? 'Contains errors' : 'File has errors'} title={isDirectory ? 'Contains errors' : 'File has errors'} />}
+              {gitLetter && <span className={`explorer-git-status ${gitStatusClass(gitKind)}`} aria-label={`Git ${gitDescription}`} title={`Git ${gitDescription}`}>{gitLetter}</span>}
             </span>
           )}
         </div>

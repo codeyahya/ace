@@ -10,6 +10,7 @@ use crate::fs::{
     TextSearchResults,
 };
 use crate::fs_watcher::{add_watch, canonical_watch_path, WatcherHandle};
+use crate::git::{self, GitDiff, GitSnapshot};
 use crate::lsp_manager::{
     resolve_rust_project_root, send_lsp_message, start_lsp, stop_lsp, LspManager,
 };
@@ -165,6 +166,18 @@ pub async fn open_dialog(
 }
 
 // --- File System ---
+
+#[tauri::command]
+pub async fn git_snapshot(workspace_path: String) -> Result<Option<GitSnapshot>, String> {
+    tauri::async_runtime::spawn_blocking(move || git::snapshot(&workspace_path))
+        .await.map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn git_diff(workspace_path: String, file_path: String) -> Result<GitDiff, String> {
+    tauri::async_runtime::spawn_blocking(move || git::diff(&workspace_path, &file_path))
+        .await.map_err(|error| error.to_string())?
+}
 
 #[tauri::command]
 pub async fn read_dir(path: String) -> Result<serde_json::Value, String> {
