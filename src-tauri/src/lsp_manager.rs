@@ -23,22 +23,10 @@ pub struct LspManager {
     sessions: HashMap<String, Arc<LspSession>>,
 }
 
-async fn kill_lsp_process_tree(child: &mut Child) {
-    #[cfg(windows)]
-    if let Some(pid) = child.id() {
-        let result = Command::new("taskkill")
-            .args(["/PID", &pid.to_string(), "/T", "/F"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(0x08000000)
-            .status()
-            .await;
-        if result.is_ok_and(|status| status.success()) {
-            return;
-        }
-    }
-
+async fn kill_lsp_process(child: &mut Child) {
+    // Stopping the tracked server directly avoids launching a helper process
+    // (and any console window) for every editor tab switch. LSP servers receive
+    // shutdown/exit first; this is the final fallback for an unresponsive one.
     let _ = child.start_kill();
 }
 
@@ -498,7 +486,7 @@ async fn read_server_messages(
             Ok(Ok(status)) => status.to_string(),
             Ok(Err(error)) => format!("exit status unavailable: {error}"),
             Err(_) => {
-                kill_lsp_process_tree(&mut child).await;
+                kill_lsp_process(&mut child).await;
                 child
                     .wait()
                     .await
@@ -671,7 +659,7 @@ pub async fn stop_lsp(state: &Arc<Mutex<LspManager>>, session_id: &str) -> Resul
                 "Language server already exited with status {status}."
             ));
         }
-        kill_lsp_process_tree(&mut child).await;
+        kill_lsp_process(&mut child).await;
         child
             .wait()
             .await
