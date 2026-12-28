@@ -1088,9 +1088,6 @@ export default function CodexPanel({
               <section className="codex-home-conversations">
                 <div className="codex-home-list-heading">
                   <h3>Conversations</h3>
-                  <button className="codex-new-thread" onClick={() => void startThread()}>
-                    <MessageSquarePlus size={15} /> New
-                  </button>
                 </div>
                 <label className="codex-thread-search">
                   <Search size={15} />

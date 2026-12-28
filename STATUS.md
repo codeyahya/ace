@@ -229,3 +229,7 @@ pm run build passes.
 ## Completed (Codex)
 - Released idle LSP clients across languages after a 1.5-second tab-switch grace period and immediately disposed idle clients when another document opens; Windows LSP shutdown now terminates each server's child process tree.
 - [codex] Serialized text-document LSP requests behind document synchronization and dropped requests for closed documents, preventing clangd/rust-analyzer requests from racing didOpen/didClose.
+
+
+## Completed (Codex)
+- [codex] Created one hidden console for packaged Windows ACE++ and let code execution and LSP processes inherit it, preventing rust-analyzer cargo/rustc descendants from creating a console window each. Cargo formatting check passes; cargo check is blocked because the existing ACE process is using the build output files.

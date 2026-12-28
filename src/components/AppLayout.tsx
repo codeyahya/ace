@@ -2734,9 +2734,8 @@ export default function AppLayout({
         >
           {openFiles.length === 0 ? (
             <div className="welcome-screen">
-              <h1>Awesome Code Editor++</h1>
-              <p>Open a folder or file to start editing.</p>
-              <button className="btn primary" onClick={openFilesDialog}>
+              <h1>Awesome Code Editor</h1> <br />
+              <button className="btn primary" onClick={openFilesDialog} data-text="Open File / Folder">
                 Open File / Folder
               </button>
             </div>

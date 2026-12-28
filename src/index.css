@@ -108,7 +108,7 @@ body,
   height: 36px;
   min-height: 36px;
   background: #171717;
-  border-bottom: 1px solid color-mix(in srgb, var(--foreground) 10%, var(--surface));
+  border-bottom: 1px solid color-mix(in srgb, var(--foreground) 7%, var(--surface));
   user-select: none;
 }
 
@@ -301,7 +301,7 @@ body,
   align-items: center;
   gap: 5px;
   padding: 0 8px;
-  border-bottom: 1px solid color-mix(in srgb, var(--foreground) 12%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--foreground) 7%, transparent);
 }
 
 .sidebar-activity-button {
@@ -349,7 +349,7 @@ body,
   left: -2px;
   width: 2px;
   content: '';
-  background: color-mix(in srgb, var(--foreground) 8%, var(--surface));
+  background: color-mix(in srgb, var(--foreground) 7%, var(--surface));
   transition: background-color .3s ease;
 }
 
@@ -421,12 +421,11 @@ body,
   align-items: center;
   gap: 7px;
   min-width: 0;
-  height: 30px;
   padding: 0 8px;
   border: 1px solid color-mix(in srgb, var(--foreground) 18%, transparent);
-  border-radius: 4px;
+  border-radius: 7px;
   color: var(--muted);
-  background: color-mix(in srgb, var(--surface) 90%, var(--foreground));
+  background: color-mix(in srgb, var(--surface) 100%, var(--foreground));
 }
 
 .extensions-search:focus-within {
@@ -441,6 +440,7 @@ body,
   color: var(--foreground);
   background: transparent;
   font-size: 12px;
+  padding: 7px 0;
 }
 
 .extensions-list,
@@ -668,8 +668,7 @@ body,
 }
 
 .extensions-empty,
-.extensions-error,
-.extensions-restart-note {
+.extensions-error {
   margin: 8px 2px;
   color: var(--muted);
   font-size: 10px;
@@ -679,14 +678,6 @@ body,
 
 .extensions-error {
   color: var(--errorForeground, #f14c4c);
-}
-
-.extensions-restart-note {
-  padding: 7px 9px;
-  border: 1px solid color-mix(in srgb, var(--accent) 38%, transparent);
-  border-radius: 4px;
-  color: var(--foreground);
-  background: color-mix(in srgb, var(--accent) 8%, transparent);
 }
 
 
@@ -784,8 +775,7 @@ body,
 
 .codex-primary-button,
 .codex-send-button,
-.codex-stop-button,
-.codex-new-thread {
+.codex-stop-button{
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -805,10 +795,6 @@ body,
   align-items: center;
   gap: 5px;
   padding: 8px;
-}
-
-.codex-new-thread {
-  flex: 1;
 }
 
 .codex-thread-list {
@@ -1981,7 +1967,8 @@ body,
 .status-bar {
   height: 24px;
   flex: 0 0 24px;
-  background: rgb(20, 20, 20);
+  background: var(--panel);
+  border-top: 1px solid color-mix(in srgb, var(--foreground) 7%, var(--surface));
   color: #c8c8c8;
   font-size: 12px;
   padding: 0 10px;
@@ -2020,6 +2007,38 @@ body,
   min-height: 0;
   text-align: center;
   padding: 2rem;
+
+
+  .btn.primary {
+    background: transparent !important;
+    color: var(--accent) !important;
+    position: relative;
+    padding: 0 !important;
+    z-index: 1;
+    transition: 0.3s ease;
+
+    &::before {
+      content: attr(data-text);
+      position: absolute;
+      inset: 0;
+      z-index: 1;
+      background: white;
+      color: black;
+      width: 0%;
+      transition: 1s ease;
+      white-space: nowrap;
+      overflow: hidden;
+    }
+
+    &:hover {
+      background: transparent !important;
+      /* color: black !important; */
+
+      &::before {
+        width: 100%;
+      }
+    }
+  }
 }
 
 .dialog-backdrop {
@@ -2089,9 +2108,11 @@ body,
 }
 
 .welcome-screen h1 {
-  font-size: 2rem;
+  font-size: 3rem;
   margin-bottom: 1rem;
-  color: var(--prPink);
+  /* color: var(--prPink); */
+  color: var(--accent) !important;
+  font-weight: 550;
 }
 
 .welcome-screen p {
@@ -2103,15 +2124,16 @@ body,
   padding: 7px 13px;
   font-size: 14px;
   cursor: pointer;
-  border: 1px solid color-mix(in srgb, var(--foreground) 18%, var(--surface));
-  background: #333333;
+  /* border: 1px solid color-mix(in srgb, var(--foreground) 18%, var(--surface)); */
+  border: 1px solid transparent;
+  background: color-mix(in srgb, var(--foreground) 7%, var(--surface));
   color: #cccccc;
   border-radius: 4px;
+  color: var(--foreground);
 }
 
 .btn:hover {
-  background: #3e3e42;
-  border-color: var(--accent);
+  background: color-mix(in srgb, var(--foreground) 17%, var(--surface));
 }
 
 .btn.primary {
@@ -2147,7 +2169,7 @@ button {
   gap: 18px;
   box-shadow: rgba(0, 0, 0, .1) 0px 8px 24px;
   background: color-mix(in srgb, var(--foreground) 0.1%, var(--surface)) !important;
-  border: 1px solid color-mix(in srgb, var(--foreground) 10%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--foreground) 7%, var(--surface));
 }
 
 .settings-panel-wrp {
@@ -2169,15 +2191,32 @@ button {
   color: #cccccc;
 }
 
-.settings-group select,
-.settings-group input[type="text"],
-.settings-group input[type="number"] {
-  padding: 6px 10px;
-  background: #333333;
+/* .settings-group select,
+.settings-group ,
+.settings-group input[type="number"] { */
+input[type="text"],
+input[type="number"],
+select {
+  padding: 7px;
   border: 1px solid color-mix(in srgb, var(--foreground) 8%, var(--surface));
-  color: #cccccc;
-  border-radius: 4px;
+  border-radius: 7px;
   font-size: 13px;
+  background: var(--surface);
+  color: var(--foreground);
+}
+
+select option {
+  padding: 7px;
+}
+
+select option:hover,
+select option:checked {
+  color: #000;
+  background: #fff;
+}
+
+input[type="text"] {
+  padding: 10px;
 }
 
 .settings-group input[type="checkbox"] {
@@ -2294,7 +2333,7 @@ button {
   background: #252526;
   color: #ddd;
   border-radius: 7px;
-  box-shadow: 0 0 10px rgba(0,0,0,0.2);
+  box-shadow: 0 0 10px rgba(0, 0, 0, 0.2);
   font-size: 13px;
 }
 
@@ -2359,7 +2398,7 @@ button {
   max-height: 78vh;
   flex-direction: column;
   overflow: hidden;
-  border: 1px solid color-mix(in srgb, var(--foreground) 10%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--foreground) 7%, var(--surface));
   border-radius: 8px;
   background: var(--panel);
   color: var(--foreground);
@@ -2376,7 +2415,7 @@ button {
 }
 
 .file-search-header {
-  border-bottom: 1px solid color-mix(in srgb, var(--foreground) 10%, var(--surface));
+  border-bottom: 1px solid color-mix(in srgb, var(--foreground) 7%, var(--surface));
 }
 
 .file-search-header h2 {
@@ -2423,7 +2462,7 @@ button {
 .file-search-input {
   margin: 10px 12px;
   padding: 10px;
-  border: 1px solid color-mix(in srgb, var(--foreground) 10%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--foreground) 7%, var(--surface));
   border-radius: 7px;
   outline-color: var(--accent);
   background: var(--surface);
@@ -2494,15 +2533,13 @@ button {
 
 .file-search-footer {
   min-height: 48px;
-  border-top: 1px solid color-mix(in srgb, var(--foreground) 10%, var(--surface));
+  border-top: 1px solid color-mix(in srgb, var(--foreground) 7%, var(--surface));
 }
 
 .file-search-actions {
   display: flex;
   gap: 8px;
 }
-
-
 
 .settings-header,
 .settings-actions {
@@ -2777,10 +2814,6 @@ button {
   color: var(--foreground);
 }
 
-.status-bar {
-  background: var(--panel);
-}
-
 .breadcrumb {
   background: var(--panel);
 }
@@ -2791,15 +2824,6 @@ button {
 
 .help-dialog h2 {
   color: var(--foreground);
-}
-
-.btn {
-  background: var(--panel);
-  color: var(--foreground);
-}
-
-.btn:hover {
-  background: var(--hover);
 }
 
 .btn.primary {

@@ -1,7 +1,7 @@
 {
   "$schema": "https://api.tauri.app/schema/v2",
   "productName": "Awesome Code Editor",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "identifier": "AwesomeCodeEditor",
   "build": {
     "frontendDist": "../dist",

@@ -19,6 +19,36 @@ mod tool_resolver;
 
 static EXTERNAL_WINDOW_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+/// Give console based tools one hidden console to inherit in packaged Windows
+/// builds. CREATE_NO_WINDOW on a parent does not propagate to cargo/rustc and
+/// other grandchildren, so those tools otherwise each open their own window.
+#[cfg(windows)]
+fn prepare_hidden_child_console() {
+    use std::ffi::c_void;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn AllocConsole() -> i32;
+        fn GetConsoleWindow() -> *mut c_void;
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn ShowWindow(window: *mut c_void, command: i32) -> i32;
+    }
+
+    unsafe {
+        // In dev mode the app already has the developer's console. Keep it as
+        // is; packaged GUI builds have no console and get a hidden one here.
+        if GetConsoleWindow().is_null() && AllocConsole() != 0 {
+            let window = GetConsoleWindow();
+            if !window.is_null() {
+                const SW_HIDE: i32 = 0;
+                ShowWindow(window, SW_HIDE);
+            }
+        }
+    }
+}
+
 fn should_create_external_window(existing_window_count: usize) -> bool {
     existing_window_count != 1
 }
@@ -142,6 +172,9 @@ fn main() {
             return;
         }
     }
+
+    #[cfg(windows)]
+    prepare_hidden_child_console();
 
     Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {

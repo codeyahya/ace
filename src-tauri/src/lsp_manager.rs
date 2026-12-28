@@ -123,11 +123,6 @@ pub async fn start_lsp(
         .stderr(Stdio::piped())
         .kill_on_drop(true);
 
-    // LSP servers are background processes. Without this flag, Windows can
-    // show a console window every time a server starts.
-    #[cfg(windows)]
-    command.creation_flags(0x08000000); // CREATE_NO_WINDOW
-
     let mut child = command.spawn().map_err(|error| {
         format!(
             "Could not start {server_name}. Executable: {executable}; arguments: {}; working directory: {working_directory}; process creation failed: {error}",

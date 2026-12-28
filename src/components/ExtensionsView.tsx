@@ -43,7 +43,6 @@ export default function ExtensionsView() {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [progress, setProgress] = useState<ExtensionProgress | null>(null);
   const [operationError, setOperationError] = useState<string | null>(null);
-  const [restartRequired, setRestartRequired] = useState(false);
 
   const refreshInstalled = async () => {
     try {
@@ -110,7 +109,6 @@ export default function ExtensionsView() {
     try {
       await installExtension(extension.id);
       await refreshInstalled();
-      setRestartRequired(true);
     } catch (error) {
       setOperationError(String(error));
     } finally {
@@ -129,7 +127,6 @@ export default function ExtensionsView() {
     try {
       await uninstallExtension(id);
       await refreshInstalled();
-      setRestartRequired(true);
     } catch (error) {
       setOperationError(String(error));
     } finally {
@@ -167,7 +164,6 @@ export default function ExtensionsView() {
         </label>
       </header>
 
-      {restartRequired && <p className="extensions-restart-note">Restart ACE to activate dependency changes in newly launched processes.</p>}
       {operationError && <p className="extensions-error" role="alert">{operationError}</p>}
 
       {selected ? (
