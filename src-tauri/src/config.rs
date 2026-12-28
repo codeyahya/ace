@@ -78,10 +78,14 @@ impl Default for AppConfig {
             ".java".to_string(),
             r#"javac "{file}" && java "{class}""#.to_string(),
         );
-        language_commands.insert(".cs".to_string(), r#"dotnet run --file "{file}""#.to_string());
+        language_commands.insert(
+            ".cs".to_string(),
+            r#"dotnet run --file "{file}""#.to_string(),
+        );
         language_commands.insert(
             ".kt".to_string(),
-            r#"kotlinc "{file}" -include-runtime -d "{out}.jar" && java -jar "{out}.jar""#.to_string(),
+            r#"kotlinc "{file}" -include-runtime -d "{out}.jar" && java -jar "{out}.jar""#
+                .to_string(),
         );
         language_commands.insert(".swift".to_string(), r#"swift "{file}""#.to_string());
         language_commands.insert(".sh".to_string(), r#"bash "{file}""#.to_string());

@@ -50,7 +50,7 @@ pub async fn start_terminal(
         .openpty(size)
         .map_err(|error| format!("Could not create terminal: {error}"))?;
 
-    let (child, shell_name, shell_kind) = spawn_shell(&*pair.slave, workspace_path)?;
+    let (child, shell_name, shell_kind) = spawn_shell(&app, &*pair.slave, workspace_path)?;
     let reader = pair
         .master
         .try_clone_reader()
@@ -101,6 +101,7 @@ pub async fn start_terminal(
 
 #[cfg(target_os = "windows")]
 fn spawn_shell(
+    app: &AppHandle,
     slave: &dyn portable_pty::SlavePty,
     workspace_path: Option<&str>,
 ) -> Result<(Box<dyn Child + Send + Sync>, String, ShellKind), String> {
@@ -113,6 +114,15 @@ fn spawn_shell(
         command.arg("-NoLogo");
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
+        command.env(
+            "PATH",
+            crate::tool_resolver::managed_path(app)?
+                .to_string_lossy()
+                .to_string(),
+        );
+        for (key, value) in crate::tool_resolver::extension_environment(app)? {
+            command.env(key, value);
+        }
         if let Some(path) = workspace_path.filter(|path| Path::new(path).is_dir()) {
             command.cwd(path);
         }
@@ -130,6 +140,7 @@ fn spawn_shell(
 
 #[cfg(not(target_os = "windows"))]
 fn spawn_shell(
+    app: &AppHandle,
     slave: &dyn portable_pty::SlavePty,
     workspace_path: Option<&str>,
 ) -> Result<(Box<dyn Child + Send + Sync>, String, ShellKind), String> {
@@ -138,6 +149,15 @@ fn spawn_shell(
     command.arg("-l");
     command.env("TERM", "xterm-256color");
     command.env("COLORTERM", "truecolor");
+    command.env(
+        "PATH",
+        crate::tool_resolver::managed_path(app)?
+            .to_string_lossy()
+            .to_string(),
+    );
+    for (key, value) in crate::tool_resolver::extension_environment(app)? {
+        command.env(key, value);
+    }
     if let Some(path) = workspace_path.filter(|path| Path::new(path).is_dir()) {
         command.cwd(path);
     }
@@ -319,14 +339,8 @@ pub async fn run_code(
 ) -> Result<(), String> {
     let shell_kind = get_session(state, session_id).await?.shell_kind;
 
-    let command = executor::build_run_command(
-        app,
-        file_path,
-        language,
-        runtime_paths,
-        shell_kind,
-    )
-    .await?;
+    let command =
+        executor::build_run_command(app, file_path, language, runtime_paths, shell_kind).await?;
 
     let line_ending = if shell_kind == ShellKind::PowerShell {
         "\r"

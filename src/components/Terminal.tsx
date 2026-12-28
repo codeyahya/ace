@@ -11,9 +11,22 @@ import {
 } from '../services/tauri';
 
 interface TerminalColors {
-  background: string; foreground: string; accent: string; selection: string;
+  base: "vs" | "vs-dark" | "hc-black"; background: string; foreground: string; accent: string; selection: string;
   ansi?: Partial<Record<'black' | 'red' | 'green' | 'yellow' | 'blue' | 'magenta' | 'cyan' | 'white' | 'brightBlack' | 'brightRed' | 'brightGreen' | 'brightYellow' | 'brightBlue' | 'brightMagenta' | 'brightCyan' | 'brightWhite', string>>;
 }
+
+function terminalTheme(colors: TerminalColors) {
+  const lightTheme = colors.base === "vs";
+  return {
+    ...colors.ansi,
+    ...(lightTheme ? { white: "#4b4b4b", brightWhite: "#333333" } : {}),
+    background: colors.background,
+    foreground: lightTheme ? "#383838" : colors.foreground,
+    cursor: colors.accent,
+    selectionBackground: colors.selection,
+  };
+}
+
 interface TerminalProps {
   file: OpenFile | null; runRequest: number; hidden: boolean; workspacePath: string | null;
   config: AppConfig; colors: TerminalColors; onSaveFile: (fileId: string) => Promise<boolean>;
@@ -119,7 +132,7 @@ function TerminalSession({ sessionId, active, focusRequest, hidden, workspacePat
 
   useEffect(() => {
     const terminal = new XtermTerminal({ cursorBlink: true, convertEol: true, fontFamily: config.fontFamily, fontSize: 14, scrollback: 10000,
-      theme: { ...colors.ansi, background: colors.background, foreground: colors.foreground, cursor: colors.accent, selectionBackground: colors.selection } });
+      theme: terminalTheme(colors) });
     const fitAddon = new FitAddon(); terminal.loadAddon(fitAddon); terminalRef.current = terminal; fitAddonRef.current = fitAddon;
     if (terminalElementRef.current) terminal.open(terminalElementRef.current);
     terminal.attachCustomKeyEventHandler((event) => {
@@ -148,7 +161,7 @@ function TerminalSession({ sessionId, active, focusRequest, hidden, workspacePat
   useEffect(() => {
     const terminal = terminalRef.current; if (!terminal) return;
     terminal.options.fontFamily = config.fontFamily;
-    terminal.options.theme = { ...colors.ansi, background: colors.background, foreground: colors.foreground, cursor: colors.accent, selectionBackground: colors.selection };
+    terminal.options.theme = terminalTheme(colors);
   }, [colors, config.fontFamily]);
 
   const ensureStarted = useCallback(async () => {

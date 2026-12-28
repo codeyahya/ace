@@ -52,11 +52,12 @@ pub fn add_watch(app_handle: AppHandle, path: String) -> Result<WatcherHandle, S
                         // that case, treat it as a content change so open files
                         // still get re-read instead of waiting for an old/new
                         // path pair that is not available.
-                        let emitted_change_type = if change_type == "rename" && event_paths.len() < 2 {
-                            "modify"
-                        } else {
-                            change_type
-                        };
+                        let emitted_change_type =
+                            if change_type == "rename" && event_paths.len() < 2 {
+                                "modify"
+                            } else {
+                                change_type
+                            };
 
                         let mut changes = Vec::new();
                         if emitted_change_type == "rename" && event_paths.len() >= 2 {
@@ -72,7 +73,11 @@ pub fn add_watch(app_handle: AppHandle, path: String) -> Result<WatcherHandle, S
 
                         for (event_path, old_path) in changes {
                             let path_str = event_path.to_string_lossy().to_string();
-                            let change_type = if needs_rescan { "rescan" } else { emitted_change_type };
+                            let change_type = if needs_rescan {
+                                "rescan"
+                            } else {
+                                emitted_change_type
+                            };
                             let mut payload = serde_json::json!({
                                 "path": path_str,
                                 "changeType": change_type,

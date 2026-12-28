@@ -1,3 +1,4 @@
+use crate::tool_resolver;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -8,9 +9,10 @@ use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
-use tokio::sync::Mutex;
+use tokio::sync::{oneshot, Mutex};
 
 const MAX_MESSAGE_SIZE: usize = 32 * 1024 * 1024;
+const MAX_STDERR_BYTES: usize = 8 * 1024;
 
 pub struct LspSession {
     stdin: Mutex<ChildStdin>,
@@ -19,6 +21,25 @@ pub struct LspSession {
 
 pub struct LspManager {
     sessions: HashMap<String, Arc<LspSession>>,
+}
+
+async fn kill_lsp_process_tree(child: &mut Child) {
+    #[cfg(windows)]
+    if let Some(pid) = child.id() {
+        let result = Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(0x08000000)
+            .status()
+            .await;
+        if result.is_ok_and(|status| status.success()) {
+            return;
+        }
+    }
+
+    let _ = child.start_kill();
 }
 
 impl LspManager {
@@ -94,8 +115,21 @@ pub async fn start_lsp(
 
     let (mut command, server_name) = server_command(&app, language_id, workspace_path)?;
 
+    if command.as_std().get_current_dir().is_none() {
+        command.current_dir(workspace_path);
+    }
+    let executable = command.as_std().get_program().to_string_lossy().to_string();
+    let arguments = command
+        .as_std()
+        .get_args()
+        .map(|argument| argument.to_string_lossy().to_string())
+        .collect::<Vec<_>>();
+    let working_directory = command
+        .as_std()
+        .get_current_dir()
+        .map(|path| path.to_string_lossy().to_string())
+        .unwrap_or_else(|| workspace_path.to_string());
     command
-        .current_dir(workspace_path)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -108,7 +142,8 @@ pub async fn start_lsp(
 
     let mut child = command.spawn().map_err(|error| {
         format!(
-            "Could not start {server_name}. Ensure it is installed and available to ACE++: {error}"
+            "Could not start {server_name}. Executable: {executable}; arguments: {}; working directory: {working_directory}; process creation failed: {error}",
+            arguments.join(" ")
         )
     })?;
     let stdin = child
@@ -124,6 +159,19 @@ pub async fn start_lsp(
         stdin: Mutex::new(stdin),
         child: Mutex::new(child),
     });
+    let stderr_tail = Arc::new(Mutex::new(String::new()));
+    let (stderr_done_sender, stderr_done_receiver) = oneshot::channel();
+
+    let _ = app.emit(
+        "ace:lsp-log",
+        serde_json::json!({
+            "sessionId": session_id,
+            "message": format!(
+                "{server_name}: process started. Executable: {executable}; arguments: {}; working directory: {working_directory}",
+                arguments.join(" ")
+            )
+        }),
+    );
 
     manager
         .sessions
@@ -134,9 +182,11 @@ pub async fn start_lsp(
         app.clone(),
         Arc::clone(state),
         session_id.to_string(),
-        server_name,
+        server_name.clone(),
         Arc::clone(&session),
         stdout,
+        Arc::clone(&stderr_tail),
+        stderr_done_receiver,
     ));
 
     if let Some(stderr) = stderr {
@@ -145,7 +195,11 @@ pub async fn start_lsp(
             session_id.to_string(),
             server_name,
             stderr,
+            stderr_tail,
+            stderr_done_sender,
         ));
+    } else {
+        let _ = stderr_done_sender.send(());
     }
 
     Ok(session_id.to_string())
@@ -155,19 +209,40 @@ fn server_command(
     app: &AppHandle,
     language_id: &str,
     workspace_path: &str,
-) -> Result<(Command, &'static str), String> {
-    let command = match language_id {
-        "python" => {
-            if cfg!(target_os = "windows") {
-                let mut command = Command::new("cmd");
-                command.args(["/D", "/S", "/C", "pyright-langserver --stdio"]);
-                command
+) -> Result<(Command, String), String> {
+    if !matches!(language_id, "c" | "cpp" | "algo") {
+        if let Some((extension_root, provider)) =
+            tool_resolver::extension_provider(app, language_id, "language-server")?
+        {
+            let mut command = if language_id == "python" {
+                tool_resolver::lsp_command(app, &provider, &extension_root, workspace_path)?
             } else {
-                let mut command = Command::new("pyright-langserver");
-                command.arg("--stdio");
-                command
-            }
+                let executable_name = Path::new(&provider.executable)
+                    .file_stem()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or(&provider.id);
+                if let Some(system) = tool_resolver::system_executable(app, executable_name)? {
+                    let mut command =
+                        tool_resolver::command_for_executable(&system, &provider.arguments)?;
+                    tool_resolver::configure_command(&mut command, app)?;
+                    command
+                } else {
+                    tool_resolver::lsp_command(app, &provider, &extension_root, workspace_path)?
+                }
+            };
+            command
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            return Ok((command, format!("{} language server", language_id)));
         }
+    }
+    if language_id == "python" {
+        return Err(
+            "Python language server provider was not found in the installed Python extension. Reinstall or update the Python extension from the marketplace.".into(),
+        );
+    }
+    let command = match language_id {
         "c" | "cpp" => {
             let mut command = if cfg!(target_os = "windows") {
                 let clangd = resolve_bundled_clangd(app)?;
@@ -227,7 +302,7 @@ fn server_command(
     };
 
     let server_name = match language_id {
-        "python" => "Pyright",
+        "python" => "Python Language Server (pylsp)",
         "c" | "cpp" => "clangd",
         "algo" => "Algo language server",
         "rust" => "rust-analyzer",
@@ -239,7 +314,9 @@ fn server_command(
         "ruby" => "Ruby LSP",
         _ => unreachable!("unsupported language returned above"),
     };
-    Ok((command, server_name))
+    let mut command = command;
+    tool_resolver::configure_command(&mut command, app)?;
+    Ok((command, server_name.to_string()))
 }
 
 pub fn resolve_rust_project_root(workspace_path: &str, file_path: &str) -> Result<String, String> {
@@ -272,6 +349,31 @@ pub fn resolve_rust_project_root(workspace_path: &str, file_path: &str) -> Resul
         .unwrap_or_else(|| PathBuf::from(workspace_path))
         .to_string_lossy()
         .to_string())
+}
+
+pub fn resolve_go_project_root(workspace_path: &str, file_path: &str) -> String {
+    let file_directory = Path::new(file_path)
+        .parent()
+        .unwrap_or_else(|| Path::new(workspace_path));
+    let mut current = Some(file_directory);
+    let mut nearest_module = None;
+    let mut go_workspace = None;
+
+    while let Some(directory) = current {
+        if directory.join("go.work").is_file() {
+            go_workspace.get_or_insert_with(|| directory.to_path_buf());
+        }
+        if directory.join("go.mod").is_file() {
+            nearest_module.get_or_insert_with(|| directory.to_path_buf());
+        }
+        current = directory.parent();
+    }
+
+    go_workspace
+        .or(nearest_module)
+        .unwrap_or_else(|| PathBuf::from(workspace_path))
+        .to_string_lossy()
+        .to_string()
 }
 
 fn jdtls_command(workspace_path: &str) -> Result<Command, String> {
@@ -359,9 +461,11 @@ async fn read_server_messages(
     app: AppHandle,
     state: Arc<Mutex<LspManager>>,
     session_id: String,
-    server_name: &'static str,
+    server_name: String,
     session: Arc<LspSession>,
     stdout: ChildStdout,
+    stderr_tail: Arc<Mutex<String>>,
+    stderr_done: oneshot::Receiver<()>,
 ) {
     let mut reader = BufReader::new(stdout);
     loop {
@@ -380,7 +484,7 @@ async fn read_server_messages(
                     "ace:lsp-error",
                     serde_json::json!({
                         "sessionId": session_id,
-                        "message": format!("Failed to read {server_name} protocol message: {error}")
+                        "message": format!("Failed to read {server_name} protocol message (stdout/JSON-RPC): {error}")
                     }),
                 );
                 break;
@@ -388,6 +492,23 @@ async fn read_server_messages(
         }
     }
 
+    let exit_status = {
+        let mut child = session.child.lock().await;
+        match tokio::time::timeout(std::time::Duration::from_secs(2), child.wait()).await {
+            Ok(Ok(status)) => status.to_string(),
+            Ok(Err(error)) => format!("exit status unavailable: {error}"),
+            Err(_) => {
+                kill_lsp_process_tree(&mut child).await;
+                child
+                    .wait()
+                    .await
+                    .map(|status| format!("{status} (terminated after stdout closed)"))
+                    .unwrap_or_else(|error| format!("could not stop after stdout closed: {error}"))
+            }
+        }
+    };
+    let _ = stderr_done.await;
+    let stderr = stderr_tail.lock().await.trim().to_string();
     let mut manager = state.lock().await;
     if manager
         .sessions
@@ -395,11 +516,16 @@ async fn read_server_messages(
         .is_some_and(|active| Arc::ptr_eq(active, &session))
     {
         manager.sessions.remove(&session_id);
+        let details = if stderr.is_empty() {
+            "No stderr output was captured.".to_string()
+        } else {
+            format!("Standard error:\n{stderr}")
+        };
         let _ = app.emit(
             "ace:lsp-error",
             serde_json::json!({
                 "sessionId": session_id,
-                "message": format!("{server_name} language server exited.")
+                "message": format!("{server_name} process exited ({exit_status}).\n{details}")
             }),
         );
     }
@@ -408,8 +534,10 @@ async fn read_server_messages(
 async fn read_server_errors(
     app: AppHandle,
     session_id: String,
-    server_name: &'static str,
+    server_name: String,
     stderr: tokio::process::ChildStderr,
+    stderr_tail: Arc<Mutex<String>>,
+    done: oneshot::Sender<()>,
 ) {
     let mut reader = BufReader::new(stderr);
     let mut line = String::new();
@@ -420,6 +548,18 @@ async fn read_server_errors(
             Ok(_) => {
                 let message = line.trim();
                 if !message.is_empty() {
+                    let mut tail = stderr_tail.lock().await;
+                    tail.push_str(message);
+                    tail.push('\n');
+                    if tail.len() > MAX_STDERR_BYTES {
+                        let excess = tail.len() - MAX_STDERR_BYTES;
+                        if let Some((index, _)) =
+                            tail.char_indices().find(|(index, _)| *index >= excess)
+                        {
+                            tail.drain(..index);
+                        }
+                    }
+                    drop(tail);
                     if let Err(error) = app.emit(
                         "ace:lsp-log",
                         serde_json::json!({ "sessionId": &session_id, "message": message }),
@@ -434,6 +574,7 @@ async fn read_server_errors(
             }
         }
     }
+    let _ = done.send(());
 }
 
 async fn read_lsp_message<R>(reader: &mut R) -> io::Result<Option<serde_json::Value>>
@@ -530,16 +671,39 @@ pub async fn stop_lsp(state: &Arc<Mutex<LspManager>>, session_id: &str) -> Resul
                 "Language server already exited with status {status}."
             ));
         }
-        child
-            .kill()
-            .await
-            .map_err(|error| format!("Could not stop language server: {error}"))?;
+        kill_lsp_process_tree(&mut child).await;
         child
             .wait()
             .await
             .map_err(|error| format!("Could not wait for language server to stop: {error}"))?;
     }
     Ok(())
+}
+
+pub async fn stop_language_sessions(
+    state: &Arc<Mutex<LspManager>>,
+    language_id: &str,
+) -> Result<(), String> {
+    let prefix = format!("{language_id}:");
+    let sessions = state
+        .lock()
+        .await
+        .sessions
+        .keys()
+        .filter(|session_id| session_id.starts_with(&prefix))
+        .cloned()
+        .collect::<Vec<_>>();
+    let mut errors = Vec::new();
+    for session_id in sessions {
+        if let Err(error) = stop_lsp(state, &session_id).await {
+            errors.push(error);
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("; "))
+    }
 }
 
 #[cfg(test)]

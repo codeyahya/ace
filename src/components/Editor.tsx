@@ -665,6 +665,25 @@ function getLspDocumentUri(model: monaco.editor.ITextModel) {
   return monaco.Uri.file(model.uri.fsPath).toString();
 }
 
+function sameLspDocumentUri(left: string, right: string): boolean {
+  try {
+    const leftUri = monaco.Uri.parse(left);
+    const rightUri = monaco.Uri.parse(right);
+    if (leftUri.scheme !== rightUri.scheme || leftUri.authority !== rightUri.authority) {
+      return false;
+    }
+    const leftPath = leftUri.fsPath.replaceAll("/", "\\");
+    const rightPath = rightUri.fsPath.replaceAll("/", "\\");
+    const windowsPath =
+      /^[a-z]:\\/i.test(leftPath) || leftPath.startsWith("\\\\");
+    return windowsPath
+      ? leftPath.toLowerCase() === rightPath.toLowerCase()
+      : leftUri.fsPath === rightUri.fsPath;
+  } catch {
+    return left === right;
+  }
+}
+
 function markdownStrings(value: unknown): monaco.IMarkdownString[] {
   if (typeof value === "string") return [{ value }];
   if (Array.isArray(value)) return value.flatMap(markdownStrings);
@@ -958,6 +977,37 @@ function registerLspProviders() {
     },
   };
 
+  const formattingProvider: monaco.languages.DocumentFormattingEditProvider = {
+    async provideDocumentFormattingEdits(model, options, token) {
+      const client = await getClientForLanguage(
+        model.getLanguageId(),
+        model.uri.fsPath,
+      );
+      if (!client) return [];
+      try {
+        const response = await client.request("textDocument/formatting", {
+          textDocument: { uri: getLspDocumentUri(model) },
+          options: {
+            tabSize: options.tabSize,
+            insertSpaces: options.insertSpaces,
+          },
+        });
+        if (token.isCancellationRequested || !Array.isArray(response)) return [];
+        return response.flatMap((edit) => {
+          if (!isRecord(edit) || typeof edit.newText !== "string") return [];
+          const range = asLspRange(edit.range);
+          return range ? [{ range, text: edit.newText }] : [];
+        });
+      } catch (error) {
+        console.error(
+          `${getLspServerName(model.getLanguageId())} formatting request failed`,
+          error,
+        );
+        return [];
+      }
+    },
+  };
+
   const languages = [
     "algo",
     "python",
@@ -1134,6 +1184,10 @@ function registerLspProviders() {
       language,
       signatureHelpProvider,
     );
+    monaco.languages.registerDocumentFormattingEditProvider(
+      language,
+      formattingProvider,
+    );
   }
 }
 
@@ -1258,10 +1312,14 @@ export default function Editor({
       client = await getClientForLanguage(file.language, file.path);
       if (disposed || !client) return;
       unsubscribe = client.subscribeDiagnostics((params) => {
-        if (params.uri !== uri || !Array.isArray(params.diagnostics)) return;
+        if (
+          typeof params.uri !== "string" ||
+          !sameLspDocumentUri(params.uri, uri) ||
+          !Array.isArray(params.diagnostics)
+        ) return;
         const models = monaco.editor
           .getModels()
-          .filter((model) => getLspDocumentUri(model) === uri);
+          .filter((model) => sameLspDocumentUri(getLspDocumentUri(model), uri));
         if (models.length === 0) return;
         const markers: monaco.editor.IMarkerData[] = params.diagnostics.flatMap(
           (entry) => {
@@ -1326,6 +1384,39 @@ export default function Editor({
       // decorations while the document is temporarily inactive.
     };
   }, [file?.path, file?.language, manageLspDocument, workspacePath]);
+
+  useEffect(() => {
+    if (
+      !manageLspDocument ||
+      !file ||
+      !getLspLanguageId(file.language) ||
+      !workspacePath
+    )
+      return;
+    const uri = monaco.Uri.file(file.path).toString();
+    let disposed = false;
+    let client: LspClient | null = null;
+    void (async () => {
+      client = await getClientForLanguage(file.language, file.path);
+      if (disposed || !client) return;
+      await client.saveDocument(uri, file.savedContent);
+    })().catch((error: unknown) => {
+      if (!disposed) client?.reportError(String(error));
+      console.error(
+        `Could not save document in ${getLspServerName(file.language)}`,
+        error,
+      );
+    });
+    return () => {
+      disposed = true;
+    };
+  }, [
+    file?.path,
+    file?.language,
+    file?.savedContent,
+    manageLspDocument,
+    workspacePath,
+  ]);
 
   useEffect(() => {
     if (

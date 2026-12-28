@@ -194,6 +194,10 @@ export interface LspErrorPayload {
   sessionId: string;
   message: string;
 }
+export interface LspLogPayload {
+  sessionId: string;
+  message: string;
+}
 export type LspResponseHandler = (payload: LspResponsePayload) => void;
 export type LspErrorHandler = (payload: LspErrorPayload) => void;
 export type ExecOutputHandler = (payload: { execId: string; stream: 'stdout' | 'stderr'; line: string; timestamp: number }) => void;
@@ -234,6 +238,10 @@ export function onLspResponse(handler: LspResponseHandler): Promise<UnlistenFn> 
 
 export function onLspError(handler: LspErrorHandler): Promise<UnlistenFn> {
   return listen<LspErrorPayload>('ace:lsp-error', (event) => handler(event.payload));
+}
+
+export function onLspLog(handler: (payload: LspLogPayload) => void): Promise<UnlistenFn> {
+  return listen<LspLogPayload>('ace:lsp-log', (event) => handler(event.payload));
 }
 
 export function onExecOutput(handler: ExecOutputHandler): Promise<UnlistenFn> {

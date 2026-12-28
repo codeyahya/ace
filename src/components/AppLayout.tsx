@@ -22,7 +22,8 @@ import Settings from "./Settings";
 import FileSearch from "./FileSearch";
 import CustomizeUI from "./CustomizeUI";
 import CodexPanel from "./CodexPanel";
-import { Bot, Files } from "lucide-react";
+import ExtensionsView from "./ExtensionsView";
+import { Bot, Files, Puzzle } from "lucide-react";
 import { getThemeColors, getThemeErrorColor } from "./Editor";
 import {
   deletePath,
@@ -82,6 +83,7 @@ const RECOVERY_STORAGE_PREFIX = "acepp-crash-recovery-v1";
 const EMPTY_GIT_DIFFS: Map<string, GitDiff> = new Map();
 const SIDEBAR_VIEWS = [
   { id: "explorer", label: "Explorer", Icon: Files },
+  { id: "extensions", label: "Extensions", Icon: Puzzle },
   { id: "codex", label: "Codex", Icon: Bot },
 ] as const;
 
@@ -288,7 +290,7 @@ export default function AppLayout({
   } | null>(null);
   const [showCustomize, setShowCustomize] = useState(false);
   const [sidebarVisible, setSidebarVisible] = useState(true);
-  const [activeSidebarView, setActiveSidebarView] = useState<"explorer" | "codex">("explorer");
+  const [activeSidebarView, setActiveSidebarView] = useState<"explorer" | "extensions" | "codex">("explorer");
   const [showTerminal, setShowTerminal] = useState(false);
   const [lspStatuses, setLspStatuses] = useState<Map<string, LspStatus>>(
     () => new Map(),
@@ -1885,82 +1887,78 @@ export default function AppLayout({
     [activeFileId, updateOpenFiles],
   );
 
-  const reopenClosedTabs = useCallback(async () => {
+  const handleReorderTabs = useCallback(
+    (sourceId: string, insertIndex: number) => {
+      updateOpenFiles((files) => {
+        const sourceIndex = files.findIndex((file) => file.id === sourceId);
+        if (sourceIndex < 0) return files;
+        const reordered = [...files];
+        const [movingFile] = reordered.splice(sourceIndex, 1);
+        if (!movingFile) return files;
+        const destination = Math.max(0, Math.min(insertIndex, reordered.length));
+        if (destination === sourceIndex) return files;
+        reordered.splice(destination, 0, movingFile);
+        return reordered;
+      });
+    },
+    [updateOpenFiles],
+  );
+
+  const reopenMostRecentlyClosedTab = useCallback(async () => {
     if (
       reopeningClosedFilesRef.current ||
       lastClosedFilesRef.current.length === 0
     )
       return;
     reopeningClosedFilesRef.current = true;
+    const closedFile = lastClosedFilesRef.current[0];
+    if (!closedFile) {
+      reopeningClosedFilesRef.current = false;
+      return;
+    }
     try {
-      const closedFiles = [...lastClosedFilesRef.current];
-      const openPaths = new Set(openFilesRef.current.map((file) => file.path));
-      const alreadyOpen = closedFiles.filter((file) =>
-        openPaths.has(file.path),
+      const alreadyOpen = openFilesRef.current.find(
+        (file) => file.path === closedFile.path,
       );
-      const available = closedFiles.filter(
-        (file) =>
-          !openPaths.has(file.path) && !openingPaths.current.has(file.path),
-      );
-      const results = await Promise.all(
-        available.map(async (closedFile) => {
-          openingPaths.current.add(closedFile.path);
-          try {
-            const diskFile = closedFile.dirty || isImagePath(closedFile.path)
-              ? null
-              : await readFile(closedFile.path);
-            return {
-              closedFile,
-              restoredFile: {
-                ...closedFile,
-                id: `${closedFile.path}-${crypto.randomUUID()}`,
-                content: diskFile?.content ?? closedFile.content,
-                lastAccessed: Date.now(),
-              } satisfies OpenFile,
-              error: null,
-            };
-          } catch (error) {
-            console.error(`Could not reopen ${closedFile.path}`, error);
-            return { closedFile, restoredFile: null, error };
-          } finally {
-            openingPaths.current.delete(closedFile.path);
-          }
-        }),
-      );
-
-      const restoredFiles = results.flatMap((result) =>
-        result.restoredFile ? [result.restoredFile] : [],
-      );
-      const consumedIds = new Set([
-        ...alreadyOpen.map((file) => file.id),
-        ...results
-          .filter((result) => result.restoredFile !== null)
-          .map((result) => result.closedFile.id),
-      ]);
-      lastClosedFilesRef.current = lastClosedFilesRef.current.filter(
-        (file) => !consumedIds.has(file.id),
-      );
-
-      if (restoredFiles.length > 0) {
-        updateOpenFiles((files) => {
-          const currentPaths = new Set(files.map((file) => file.path));
-          return [
-            ...files,
-            ...restoredFiles.filter((file) => !currentPaths.has(file.path)),
-          ];
-        });
-        setActiveFileId(restoredFiles[0].id);
-      } else if (alreadyOpen.length > 0) {
-        setActiveFileId(alreadyOpen[0].id);
-      }
-
-      const failures = results.filter((result) => result.error);
-      if (failures.length > 0) {
-        window.alert(
-          `Could not reopen some closed tabs:\n${failures.map(({ closedFile, error }) => `${closedFile.name}: ${String(error)}`).join("\n")}`,
+      if (alreadyOpen) {
+        lastClosedFilesRef.current = lastClosedFilesRef.current.filter(
+          (file) => file.id !== closedFile.id,
         );
+        setActiveFileId(alreadyOpen.id);
+        return;
       }
+      if (openingPaths.current.has(closedFile.path)) return;
+
+      openingPaths.current.add(closedFile.path);
+      const diskFile = closedFile.dirty || isImagePath(closedFile.path)
+        ? null
+        : await readFile(closedFile.path);
+      const alreadyOpenAfterRead = openFilesRef.current.find(
+        (file) => file.path === closedFile.path,
+      );
+      if (alreadyOpenAfterRead) {
+        lastClosedFilesRef.current = lastClosedFilesRef.current.filter(
+          (file) => file.id !== closedFile.id,
+        );
+        setActiveFileId(alreadyOpenAfterRead.id);
+        return;
+      }
+      const restoredFile: OpenFile = {
+        ...closedFile,
+        id: `${closedFile.path}-${crypto.randomUUID()}`,
+        content: diskFile?.content ?? closedFile.content,
+        lastAccessed: Date.now(),
+      };
+      lastClosedFilesRef.current = lastClosedFilesRef.current.filter(
+        (file) => file.id !== closedFile.id,
+      );
+      updateOpenFiles((files) => [...files, restoredFile]);
+      setActiveFileId(restoredFile.id);
+    } catch (error) {
+      console.error(`Could not reopen ${closedFile.path}`, error);
+      window.alert(`Could not reopen ${closedFile.name}: ${String(error)}`);
     } finally {
+      openingPaths.current.delete(closedFile.path);
       reopeningClosedFilesRef.current = false;
     }
   }, [updateOpenFiles]);
@@ -2367,11 +2365,11 @@ export default function AppLayout({
         return;
       event.preventDefault();
       event.stopPropagation();
-      void reopenClosedTabs();
+      void reopenMostRecentlyClosedTab();
     };
     document.addEventListener("keydown", reopenClosedTab, true);
     return () => document.removeEventListener("keydown", reopenClosedTab, true);
-  }, [reopenClosedTabs]);
+  }, [reopenMostRecentlyClosedTab]);
 
   useEffect(() => {
     const handleIDEKeyboardShortcuts = (event: KeyboardEvent) => {
@@ -2685,6 +2683,9 @@ export default function AppLayout({
                 onClose={() => setActiveSidebarView("explorer")}
               />
             </div>
+            <div className="sidebar-view" hidden={activeSidebarView !== "extensions"}>
+              <ExtensionsView />
+            </div>
           </div>
         </aside>
         <div
@@ -2748,6 +2749,12 @@ export default function AppLayout({
                 diagnosticErrors={diagnosticErrorPaths}
                 onTabClick={handleOpenFile}
                 onTabClose={handleCloseFile}
+                onTabReorder={handleReorderTabs}
+                onRevealInTree={(path) => {
+                  setSidebarVisible(true);
+                  setActiveSidebarView("explorer");
+                  setSelectedNode(path);
+                }}
               />
               <div
                 className={`editor-workspace${splitEditorOpen ? " split" : ""}`}

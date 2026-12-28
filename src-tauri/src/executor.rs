@@ -1,6 +1,5 @@
 // Code execution backend — spawn process, stream stdout/stderr, kill
 // Do not delete the .algo extension config; it is intentional.
-// @author cline
 
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -313,8 +312,10 @@ pub async fn execute_code(
         command
     };
 
-    #[cfg(windows)]
+    crate::tool_resolver::configure_command(&mut cmd, &app_handle)?;
+
     if let Some(toolchain) = &gcc_toolchain {
+        #[cfg(windows)]
         cmd.env("PATH", toolchain.prepend_to_path()?);
     }
 
@@ -480,37 +481,84 @@ async fn resolve_python_executable(
 
     #[cfg(target_os = "windows")]
     {
-        let output = match Command::new("py")
+        let mut errors = Vec::new();
+        match Command::new("py")
             .args(["-3", "-c", PROBE_CODE])
             .output()
             .await
         {
-            Ok(output) => output,
+            Ok(output) if output.status.success() => {
+                return python_path_from_probe(output, "Python launcher `py -3`");
+            }
+            Ok(output) => errors.push(format!(
+                "Python launcher `py -3`: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            )),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                let launcher = std::env::var_os("LOCALAPPDATA")
+                if let Some(launcher) = std::env::var_os("LOCALAPPDATA")
                     .map(PathBuf::from)
                     .map(|path| path.join("Microsoft").join("WindowsApps").join("py.exe"))
                     .filter(|path| path.is_file())
-                    .ok_or_else(|| {
-                        "Could not find the Python launcher `py`. Install Python 3 or set runtimePaths.python to the full path of python.exe in Settings."
-                            .to_string()
-                    })?;
-                Command::new(&launcher)
-                    .args(["-3", "-c", PROBE_CODE])
-                    .output()
-                    .await
-                    .map_err(|error| {
-                        format!(
-                            "Could not start the Python launcher {}: {error}",
-                            launcher.display()
-                        )
-                    })?
+                {
+                    match Command::new(&launcher)
+                        .args(["-3", "-c", PROBE_CODE])
+                        .output()
+                        .await
+                    {
+                        Ok(output) if output.status.success() => {
+                            return python_path_from_probe(
+                                output,
+                                &format!("Python launcher `{}`", launcher.display()),
+                            );
+                        }
+                        Ok(output) => errors.push(format!(
+                            "{}: {}",
+                            launcher.display(),
+                            String::from_utf8_lossy(&output.stderr).trim()
+                        )),
+                        Err(error) => errors.push(format!("{}: {error}", launcher.display())),
+                    }
+                } else {
+                    errors.push("Python launcher `py` was not found".into());
+                }
             }
             Err(error) => {
-                return Err(format!("Could not start the Python launcher `py`: {error}"));
+                errors.push(format!("Python launcher `py`: {error}"));
             }
-        };
-        return python_path_from_probe(output, "Python launcher `py -3`");
+        }
+        let mut seen = std::collections::HashSet::new();
+        let path_entries = std::env::var_os("PATH")
+            .map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
+            .unwrap_or_default();
+        for directory in path_entries {
+            for name in ["python3.exe", "python.exe"] {
+                let executable = directory.join(name);
+                let key = executable.to_string_lossy().to_lowercase();
+                if !seen.insert(key) || !executable.is_file() {
+                    continue;
+                }
+                match Command::new(&executable)
+                    .arg("-c")
+                    .arg(PROBE_CODE)
+                    .output()
+                    .await
+                {
+                    Ok(output) if output.status.success() => {
+                        return python_path_from_probe(output, &executable.display().to_string());
+                    }
+                    Ok(output) => errors.push(format!(
+                        "{}: {}",
+                        executable.display(),
+                        String::from_utf8_lossy(&output.stderr).trim()
+                    )),
+                    Err(error) => errors.push(format!("{}: {error}", executable.display())),
+                }
+            }
+        }
+        return Err(format!(
+            "Could not find a working Python 3 interpreter. Install Python 3, install the Python extension from ACE's Extensions view, or set runtimePaths.python to a full python.exe path. {}",
+            errors.join("; ")
+        ));
     }
 
     #[cfg(not(target_os = "windows"))]
@@ -611,6 +659,19 @@ pub async fn build_run_command(
         );
     }
 
+    if matches!(selected_runtime, "typescript" | "typescriptreact")
+        && runtime_paths
+            .get("ts-node")
+            .is_none_or(|path| path.trim().is_empty())
+    {
+        let (node, mut arguments) = crate::tool_resolver::node_for_typescript(
+            app_handle,
+            runtime_paths.get("node").map(String::as_str),
+        )?;
+        arguments.push(file_path.to_string());
+        return Ok(invocation(shell, &node.to_string_lossy(), &arguments));
+    }
+
     #[cfg(windows)]
     let toolchain = if matches!(language, "c" | "cpp") {
         Some(GccToolchain::resolve(app_handle)?)
@@ -672,15 +733,20 @@ async fn build_run_command_internal(
             invocation(shell, &executable, &[file])
         }
         "typescript" | "typescriptreact" => {
-            let args = if runtime_paths
+            let (executable, args) = if runtime_paths
                 .get("ts-node")
                 .is_some_and(|path| !path.trim().is_empty())
             {
-                vec![file]
+                (
+                    configured_executable(runtime_paths, "ts-node", "ts-node")?,
+                    vec![file],
+                )
             } else {
-                vec!["ts-node".to_string(), file]
+                (
+                    configured_executable(runtime_paths, "node", "node")?,
+                    vec!["--experimental-strip-types".to_string(), file],
+                )
             };
-            let executable = configured_executable(runtime_paths, "ts-node", "npx")?;
             invocation(shell, &executable, &args)
         }
         "rust" | "c" | "cpp" => {
@@ -1023,9 +1089,10 @@ fn command_for_language(
         }
         "algo" => Some(format!("{} {{file}}", configured("algo", "algo"))),
         "a2d" => Some(format!("{} {{file}}", configured("a2d", "a2d"))),
-        "typescript" | "typescriptreact" => {
-            Some(format!("{} {{file}}", configured("ts-node", "npx ts-node")))
-        }
+        "typescript" | "typescriptreact" => Some(format!(
+            "{} --experimental-strip-types {{file}}",
+            configured("node", "node")
+        )),
         "rust" => Some(format!(
             "{} {{file}} -o {{out}} && {{out}}",
             configured("rustc", "rustc")
@@ -1170,6 +1237,26 @@ Fin"#
     #[test]
     fn python_is_not_run_through_a_shell_command_template() {
         assert_eq!(command_for_language("python", &HashMap::new()), None);
+    }
+
+    #[tokio::test]
+    async fn default_typescript_command_uses_node_type_stripping_without_npx() {
+        let file_path = std::env::temp_dir().join(format!("ace-ts-{}.ts", std::process::id()));
+        fs::write(&file_path, "const answer: number = 42;").expect("create TypeScript source");
+        let command = build_run_command_internal(
+            file_path.to_str().unwrap(),
+            "typescript",
+            &HashMap::new(),
+            ShellKind::PowerShell,
+            None,
+        )
+        .await
+        .expect("build TypeScript command");
+        assert!(command.contains("'node'"));
+        assert!(command.contains("'--experimental-strip-types'"));
+        assert!(!command.contains("npx"));
+        assert!(!command.contains("ts-node"));
+        fs::remove_file(file_path).expect("remove TypeScript source");
     }
 
     #[tokio::test]

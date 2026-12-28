@@ -214,3 +214,18 @@ pm run build passes.
 
 ## Completed (Codex)
 - Replaced titlebar view switches with an icon activity bar and kept Explorer/Codex mounted in hidden view containers to preserve state.
+
+## Completed
+- [codex] Implemented the Extensions marketplace and dependency manager with verified Node.js installation, app-local metadata, managed process PATH, Tauri IPC, sidebar UI, and passing build/runtime checks.
+
+
+## Completed
+- [codex] Added the verified CPython/pip/pylsp/Ruff/debugpy extension pack, Python execution fallback, shared LSP and formatting integration, and Python LSP shutdown on uninstall; passed Rust/frontend builds, full Rust tests, real Python-tooling integration, and Node.js regression integration.
+
+## Completed (Codex)
+- Centralized extension tool providers, child-process PATH/environment setup, .cmd/.bat launch handling, Python LSP selection, and offline Node TypeScript execution. Existing metadata migrates on startup; ACE does not alter system PATH.
+- Verified with cargo test (33 passed, 2 ignored), cargo check, npm run build, the real Python/LSP integration, and the real Node/npm/npx/TypeScript integration.
+
+## Completed (Codex)
+- Released idle LSP clients across languages after a 1.5-second tab-switch grace period and immediately disposed idle clients when another document opens; Windows LSP shutdown now terminates each server's child process tree.
+- [codex] Serialized text-document LSP requests behind document synchronization and dropped requests for closed documents, preventing clangd/rust-analyzer requests from racing didOpen/didClose.

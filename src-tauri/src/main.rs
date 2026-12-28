@@ -1,19 +1,21 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use tauri::{Builder, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
+use tauri::{Builder, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
-mod commands;
 mod codex;
+mod commands;
 mod config;
 mod executor;
+mod extensions;
 mod fs;
 mod fs_watcher;
 mod git;
 mod languages;
 mod lsp_manager;
 mod terminal_manager;
+mod tool_resolver;
 
 static EXTERNAL_WINDOW_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -161,8 +163,14 @@ fn main() {
         .manage(crate::commands::AppProcesses::new())
         .manage(crate::commands::AppLspManager::new())
         .manage(crate::commands::AppTerminalManager::new())
+        .manage(extensions::ExtensionOperationLock(tokio::sync::Mutex::new(
+            (),
+        )))
         .manage(codex::CodexServer::new())
         .setup(|app| {
+            if let Err(error) = extensions::initialize_managed_path(app.handle()) {
+                eprintln!("Could not initialize ACE extension PATH; using inherited PATH: {error}");
+            }
             #[cfg(debug_assertions)]
             {
                 if let Some(window) = app.get_webview_window("main") {
@@ -216,6 +224,10 @@ fn main() {
             commands::terminal_set_directory,
             commands::terminal_run_code,
             commands::terminal_close,
+            commands::extensions_catalogue,
+            commands::extensions_installed,
+            commands::extensions_install,
+            commands::extensions_uninstall,
             commands::read_config_cmd,
             commands::write_config_cmd,
             commands::set_last_workspace_cmd,

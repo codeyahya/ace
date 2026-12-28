@@ -333,9 +333,9 @@ export default function FileExplorer({
           </span>
           <span className={`min-w-0 flex-1 truncate ${gitStatusClass(gitKind)} ${hasDiagnosticError ? 'diagnostic-error' : ''}`}>{node.name || node.path}</span>
           {isDirectory && (
-            <span className="hidden shrink-0 items-center gap-0.5 group-hover:flex" onClick={(event) => event.stopPropagation()}>
-              <button className="explorer-action icon-button rounded px-1 text-xs" title="New file" onClick={() => void handleCreateFile(node.path)}><FilePlus size={14} strokeWidth={1.8} aria-hidden="true" /></button>
-              <button className="explorer-action icon-button rounded px-1 text-xs" title="New folder" onClick={() => void handleCreateDirectory(node.path)}><FolderPlus size={14} strokeWidth={1.8} aria-hidden="true" /></button>
+            <span className="hidden shrink-0 items-center gap-1 group-hover:flex" onClick={(event) => event.stopPropagation()}>
+              <button className="explorer-inline-action" title="New file" aria-label={`New file in ${node.name || node.path}`} onClick={() => void handleCreateFile(node.path)}><FilePlus size={16} strokeWidth={1.8} aria-hidden="true" /></button>
+              <button className="explorer-inline-action" title="New folder" aria-label={`New folder in ${node.name || node.path}`} onClick={() => void handleCreateDirectory(node.path)}><FolderPlus size={16} strokeWidth={1.8} aria-hidden="true" /></button>
             </span>
           )}
           {(hasDiagnosticError || gitLetter) && (
@@ -365,12 +365,14 @@ export default function FileExplorer({
 
   return (
     <section className="flex h-full min-h-0 flex-col" aria-label="Explorer">
-      <div className="flex items-center justify-between pl-3 pr-1 py-2 text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]">
+      <div className="explorer-titlebar flex items-center justify-between pl-3 pr-1 py-2 text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]">
         <span>Explorer</span>
-        <span className="flex gap-1">
-          <button className="explorer-action icon-button rounded px-1.5 py-1" title="New file in workspace" onClick={() => void handleCreateFile(workspacePath)}><FilePlus size={14} strokeWidth={1.8} aria-hidden="true" /></button>
-          <button className="explorer-action icon-button rounded px-1.5 py-1" title="New folder in workspace" onClick={() => void handleCreateDirectory(workspacePath)}><FolderPlus size={14} strokeWidth={1.8} aria-hidden="true" /></button>
-          <button className="explorer-action icon-button rounded px-0.5 py-1" title="Refresh explorer" onClick={() => void refreshTree()}><RefreshCw size={14} strokeWidth={1.8} aria-hidden="true" /></button>
+        <span className="flex items-center gap-1">
+          <span className="explorer-create-actions flex items-center gap-1">
+            <button className="explorer-header-action" title="New file in workspace" aria-label="New file in workspace" onClick={() => void handleCreateFile(workspacePath)}><FilePlus size={17} strokeWidth={1.8} aria-hidden="true" /></button>
+            <button className="explorer-header-action" title="New folder in workspace" aria-label="New folder in workspace" onClick={() => void handleCreateDirectory(workspacePath)}><FolderPlus size={17} strokeWidth={1.8} aria-hidden="true" /></button>
+          </span>
+          <button className="explorer-header-action" title="Refresh explorer" aria-label="Refresh explorer" onClick={() => void refreshTree()}><RefreshCw size={15} strokeWidth={1.8} aria-hidden="true" /></button>
         </span>
       </div>
       {loadError ? (

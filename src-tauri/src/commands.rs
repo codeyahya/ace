@@ -3,6 +3,7 @@
 
 use crate::config::{self, AppConfig};
 use crate::executor::{execute_code as run_code, kill_process_by_id, ActiveProcesses};
+use crate::extensions::{self, ExtensionCatalogueItem, ExtensionOperationLock, InstalledExtension};
 use crate::fs::{
     copy_entry, create_dir_entry, create_file_entry, delete_entry,
     path_is_directory as fs_path_is_directory, read_directory, read_file_content, rename_entry,
@@ -12,7 +13,8 @@ use crate::fs::{
 use crate::fs_watcher::{add_watch, canonical_watch_path, WatcherHandle};
 use crate::git::{self, GitDiff, GitSnapshot};
 use crate::lsp_manager::{
-    resolve_rust_project_root, send_lsp_message, start_lsp, stop_lsp, LspManager,
+    resolve_go_project_root, resolve_rust_project_root, send_lsp_message, start_lsp,
+    stop_language_sessions, stop_lsp, LspManager,
 };
 use crate::terminal_manager::{
     close_terminal as close_terminal_session, resize_terminal as resize_terminal_session,
@@ -62,7 +64,6 @@ pub fn open_codex_auth_url(app: AppHandle, url: String) -> Result<(), String> {
         .open_url(url, None::<&str>)
         .map_err(|error| format!("Could not open ChatGPT sign-in page: {error}"))
 }
-
 
 pub struct AppState {
     pub watcher_handles:
@@ -123,6 +124,51 @@ impl AppTerminalManager {
     }
 }
 
+#[tauri::command]
+pub async fn extensions_catalogue() -> Vec<ExtensionCatalogueItem> {
+    extensions::catalogue()
+}
+
+#[tauri::command]
+pub async fn extensions_installed(app: AppHandle) -> Result<Vec<InstalledExtension>, String> {
+    extensions::installed(&app)
+}
+
+#[tauri::command]
+pub async fn extensions_install(
+    app: AppHandle,
+    operation: State<'_, ExtensionOperationLock>,
+    id: String,
+) -> Result<InstalledExtension, String> {
+    let _guard = operation.0.lock().await;
+    extensions::install(&app, &id).await
+}
+
+#[tauri::command]
+pub async fn extensions_uninstall(
+    app: AppHandle,
+    operation: State<'_, ExtensionOperationLock>,
+    lsp: State<'_, AppLspManager>,
+    id: String,
+) -> Result<(), String> {
+    let _guard = operation.0.lock().await;
+    if let Some(extension) = extensions::installed(&app)?
+        .into_iter()
+        .find(|extension| extension.id == id)
+    {
+        let languages = extension
+            .tools
+            .iter()
+            .filter(|tool| tool.kind == "language-server")
+            .flat_map(|tool| tool.languages.iter())
+            .collect::<std::collections::BTreeSet<_>>();
+        for language in languages {
+            stop_language_sessions(&lsp.0, language).await?;
+        }
+    }
+    extensions::uninstall(&app, &id)
+}
+
 // --- File Dialog ---
 
 #[tauri::command]
@@ -170,13 +216,15 @@ pub async fn open_dialog(
 #[tauri::command]
 pub async fn git_snapshot(workspace_path: String) -> Result<Option<GitSnapshot>, String> {
     tauri::async_runtime::spawn_blocking(move || git::snapshot(&workspace_path))
-        .await.map_err(|error| error.to_string())?
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
 pub async fn git_diff(workspace_path: String, file_path: String) -> Result<GitDiff, String> {
     tauri::async_runtime::spawn_blocking(move || git::diff(&workspace_path, &file_path))
-        .await.map_err(|error| error.to_string())?
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -222,8 +270,8 @@ pub async fn read_file(path: String) -> Result<serde_json::Value, String> {
 
 #[tauri::command]
 pub async fn read_image_data(path: String) -> Result<String, String> {
-    let bytes = std::fs::read(&path)
-        .map_err(|error| format!("Could not read image {path}: {error}"))?;
+    let bytes =
+        std::fs::read(&path).map_err(|error| format!("Could not read image {path}: {error}"))?;
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut encoded = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
@@ -232,8 +280,16 @@ pub async fn read_image_data(path: String) -> Result<String, String> {
         let third = chunk.get(2).copied().unwrap_or(0) as usize;
         encoded.push(ALPHABET[first >> 2] as char);
         encoded.push(ALPHABET[((first & 0x03) << 4) | (second >> 4)] as char);
-        encoded.push(if chunk.len() > 1 { ALPHABET[((second & 0x0f) << 2) | (third >> 6)] as char } else { '=' });
-        encoded.push(if chunk.len() > 2 { ALPHABET[third & 0x3f] as char } else { '=' });
+        encoded.push(if chunk.len() > 1 {
+            ALPHABET[((second & 0x0f) << 2) | (third >> 6)] as char
+        } else {
+            '='
+        });
+        encoded.push(if chunk.len() > 2 {
+            ALPHABET[third & 0x3f] as char
+        } else {
+            '='
+        });
     }
     Ok(encoded)
 }
@@ -491,6 +547,8 @@ pub async fn lsp_resolve_project_root(
 ) -> Result<String, String> {
     if language_id == "rust" {
         resolve_rust_project_root(&workspace_path, &file_path)
+    } else if language_id == "go" {
+        Ok(resolve_go_project_root(&workspace_path, &file_path))
     } else {
         Ok(workspace_path)
     }
@@ -525,9 +583,7 @@ pub async fn write_ui_source(component_name: String, source: String) -> Result<(
 }
 
 fn ui_source_path(component_name: &str) -> Result<std::path::PathBuf, String> {
-    const COMPONENTS: &[&str] = &[
-        "index",
-    ];
+    const COMPONENTS: &[&str] = &["index"];
     if !cfg!(debug_assertions) {
         return Err("UI source editing is available only in development builds".to_string());
     }
@@ -537,9 +593,7 @@ fn ui_source_path(component_name: &str) -> Result<std::path::PathBuf, String> {
     let app_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .ok_or_else(|| "Could not locate the application source directory".to_string())?;
-    let path = app_root
-        .join("src")
-        .join(format!("{component_name}.css"));
+    let path = app_root.join("src").join(format!("{component_name}.css"));
     if !path.is_file() {
         return Err(format!("UI source file is unavailable: {}", path.display()));
     }
@@ -600,21 +654,46 @@ fn register_windows_cli() -> Result<(), String> {
         .ok()
         .filter(|output| output.status.success())
         .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
-        .and_then(|output| output.lines().find(|line| line.contains("REG_")).map(|line| {
-            line.split_once("REG_SZ").or_else(|| line.split_once("REG_EXPAND_SZ"))
-                .map(|(_, value)| value.trim().to_string()).unwrap_or_default()
-        }))
+        .and_then(|output| {
+            output
+                .lines()
+                .find(|line| line.contains("REG_"))
+                .map(|line| {
+                    line.split_once("REG_SZ")
+                        .or_else(|| line.split_once("REG_EXPAND_SZ"))
+                        .map(|(_, value)| value.trim().to_string())
+                        .unwrap_or_default()
+                })
+        })
         .unwrap_or_default();
     let bin_text = bin_dir.to_string_lossy().to_string();
-    if !path_value.split(';').any(|entry| entry.eq_ignore_ascii_case(&bin_text)) {
-        if !path_value.is_empty() { path_value.push(';'); }
+    if !path_value
+        .split(';')
+        .any(|entry| entry.eq_ignore_ascii_case(&bin_text))
+    {
+        if !path_value.is_empty() {
+            path_value.push(';');
+        }
         path_value.push_str(&bin_text);
         let mut add_command = Command::new("reg.exe");
-        add_command.args(["add", key, "/v", "Path", "/t", "REG_EXPAND_SZ", "/d", &path_value, "/f"]);
+        add_command.args([
+            "add",
+            key,
+            "/v",
+            "Path",
+            "/t",
+            "REG_EXPAND_SZ",
+            "/d",
+            &path_value,
+            "/f",
+        ]);
         hide_registry_console(&mut add_command);
         let output = add_command.output().map_err(|error| error.to_string())?;
         if !output.status.success() {
-            return Err(format!("Could not add ace to the user PATH: {}", String::from_utf8_lossy(&output.stderr)));
+            return Err(format!(
+                "Could not add ace to the user PATH: {}",
+                String::from_utf8_lossy(&output.stderr)
+            ));
         }
     }
     Ok(())
@@ -636,7 +715,12 @@ fn delete_registry_key(key: &str) -> Result<(), String> {
     let mut query = Command::new("reg.exe");
     query.args(["query", key]);
     hide_registry_console(&mut query);
-    if !query.output().map_err(|error| error.to_string())?.status.success() {
+    if !query
+        .output()
+        .map_err(|error| error.to_string())?
+        .status
+        .success()
+    {
         return Ok(());
     }
 
@@ -728,10 +812,7 @@ fn remove_ace_from_user_path() -> Result<(), String> {
         .filter(|entry| normalize_path_entry(entry) != target)
         .map(str::to_string)
         .collect();
-    if remaining
-        .iter()
-        .all(|entry| entry.trim().is_empty())
-    {
+    if remaining.iter().all(|entry| entry.trim().is_empty()) {
         let mut delete = Command::new("reg.exe");
         delete.args(["delete", r"HKCU\Environment", "/v", "Path", "/f"]);
         hide_registry_console(&mut delete);
@@ -862,7 +943,9 @@ fn register_windows_context_menu() -> Result<(), String> {
         use std::os::windows::process::CommandExt;
         selection_model.creation_flags(0x08000000); // CREATE_NO_WINDOW
     }
-    let output = selection_model.output().map_err(|error| error.to_string())?;
+    let output = selection_model
+        .output()
+        .map_err(|error| error.to_string())?;
     if !output.status.success() {
         return Err(format!(
             "Could not enable multi-file Explorer selection: {}",

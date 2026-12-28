@@ -101,7 +101,10 @@
 .terminal-session-add:hover button,
 .terminal-session-item:hover button,
 .terminal-session-item.active button{
-  background: color-mix(in srgb, var(--prPink) 20%, var(--surface));
+  svg {
+    stroke: var(--prPink);
+  }
+  /* background: color-mix(in srgb, var(--prPink) 20%, var(--surface)); */
 }
 
 .terminal-session-item button {
