@@ -1,4 +1,4 @@
-<h1><img src="src/assets/icons/ACEpp.png" alt="ACE logo" width="60" /> ACE</h1>
+<h1><img src="src/assets/icons/ACEpp.png" alt="ACE logo" width="60" /> Awesome Code Editor</h1>
 
   ACE is a desktop code editor for Windows. It uses Monaco, the editor also used by Visual Studio Code. It has tabs, a file explorer, a terminal, file watching, and code running tools.
 
