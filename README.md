@@ -4,9 +4,6 @@
 
   ACE++ can show code hints for Python, C and C++, Rust, Go, and Java. These features use language servers. The servers are separate programs and are not included in the ACE++ installer. Install the server for each language you want to use, then restart ACE++.
 
-  <img src="src/assets/icons/AceInBlack.png" alt="ACE Showcase" />
-  <img src="src/assets/icons/Synthwave.png" alt="ACE Showcase" />
-
   ## Features
 
   - Open folders and files in tabs.
